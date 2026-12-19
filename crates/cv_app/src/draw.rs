@@ -8,10 +8,7 @@ use std::fmt::Write;
 /// Font slots, in the order the files are handed to pxui.
 pub const UI: u16 = 0;
 pub const MONO: u16 = 4;
-pub const MONO_MEDIUM: u16 = 5;
 pub const MONO_BOLD: u16 = 6;
-/// Advance of the monospace face per unit of font size.
-pub const MONO_ADVANCE: f32 = 0.6;
 
 pub fn c(v: Rgb) -> Rgba {
     Rgba::rgb(v.0, v.1, v.2)
@@ -48,14 +45,6 @@ pub fn frame(p: &mut Paint, r: Rect, color: Rgba, width: f32) {
     }
 }
 
-pub fn hline(p: &mut Paint, x: f32, y: f32, w: f32, color: Rgba) {
-    fill(p, rect(x, y, w, 1.0), color);
-}
-
-pub fn vline(p: &mut Paint, x: f32, y: f32, h: f32, color: Rgba) {
-    fill(p, rect(x, y, 1.0, h), color);
-}
-
 /// How interface text is set: size, weight, face.
 #[derive(Clone, Copy)]
 pub struct Type {
@@ -65,11 +54,19 @@ pub struct Type {
 }
 
 pub const fn ui(size: f32, weight: u16) -> Type {
-    Type { size, weight, font: UI }
+    Type {
+        size,
+        weight,
+        font: UI,
+    }
 }
 
 pub const fn mono(size: f32, weight: u16) -> Type {
-    Type { size, weight, font: MONO }
+    Type {
+        size,
+        weight,
+        font: MONO,
+    }
 }
 
 fn label(t: Type) -> Label {
@@ -106,7 +103,13 @@ pub fn text_right(p: &mut Paint, x: f32, y: f32, w: f32, t: Type, color: Rgba, s
         return;
     }
     let span = [TextSpan::new(0, s.len() as u32).color(color)];
-    let _ = p.text_spans(Point::new(x, y), label(t).align(TextAlign::End).ellipsis(), w, s, &span);
+    let _ = p.text_spans(
+        Point::new(x, y),
+        label(t).align(TextAlign::End).ellipsis(),
+        w,
+        s,
+        &span,
+    );
 }
 
 pub fn text_center(p: &mut Paint, x: f32, y: f32, w: f32, t: Type, color: Rgba, s: &str) {
@@ -114,17 +117,28 @@ pub fn text_center(p: &mut Paint, x: f32, y: f32, w: f32, t: Type, color: Rgba, 
         return;
     }
     let span = [TextSpan::new(0, s.len() as u32).color(color)];
-    let _ = p.text_spans(Point::new(x, y), label(t).align(TextAlign::Center).ellipsis(), w, s, &span);
-}
-
-/// Width of monospace text at a size: the face has one advance, so no shaping is needed to know it.
-pub fn mono_width(size: f32, s: &str) -> f32 {
-    s.chars().count() as f32 * size * MONO_ADVANCE
+    let _ = p.text_spans(
+        Point::new(x, y),
+        label(t).align(TextAlign::Center).ellipsis(),
+        w,
+        s,
+        &span,
+    );
 }
 
 /// Code glyphs on a fixed grid, one draw per glyph, no shaping: what the map and the source panel use
 /// for thousands of lines a frame. Tabs advance to the next multiple of four columns.
-pub fn glyphs(p: &mut Paint, x: f32, y: f32, font: u16, size: f32, advance: f32, max_cols: usize, color: Rgba, s: &str) -> usize {
+pub fn glyphs(
+    p: &mut Paint,
+    x: f32,
+    y: f32,
+    font: u16,
+    size: f32,
+    advance: f32,
+    max_cols: usize,
+    color: Rgba,
+    s: &str,
+) -> usize {
     let mut col = 0usize;
     for ch in s.chars() {
         if col >= max_cols {
@@ -150,13 +164,13 @@ pub struct Txt {
 
 impl Txt {
     pub const fn new() -> Txt {
-        Txt { len: 0, buf: [0; 240] }
+        Txt {
+            len: 0,
+            buf: [0; 240],
+        }
     }
     pub fn as_str(&self) -> &str {
         std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-    pub fn clear(&mut self) {
-        self.len = 0;
     }
 }
 

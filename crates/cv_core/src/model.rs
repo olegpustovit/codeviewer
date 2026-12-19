@@ -31,8 +31,17 @@ pub enum Lang {
 
 impl Lang {
     pub const ALL: [Lang; 11] = [
-        Lang::Rust, Lang::Go, Lang::C, Lang::Cpp, Lang::Python, Lang::TypeScript, Lang::Tsx, Lang::JavaScript, Lang::Java,
-        Lang::Swift, Lang::Other,
+        Lang::Rust,
+        Lang::Go,
+        Lang::C,
+        Lang::Cpp,
+        Lang::Python,
+        Lang::TypeScript,
+        Lang::Tsx,
+        Lang::JavaScript,
+        Lang::Java,
+        Lang::Swift,
+        Lang::Other,
     ];
     pub fn from_u8(v: u8) -> Lang {
         Lang::ALL.get(v as usize).copied().unwrap_or(Lang::Other)
@@ -109,8 +118,20 @@ pub enum SymKind {
 impl SymKind {
     pub fn from_u8(v: u8) -> SymKind {
         const ALL: [SymKind; 14] = [
-            SymKind::Fn, SymKind::Method, SymKind::Struct, SymKind::Enum, SymKind::Trait, SymKind::Impl, SymKind::Class,
-            SymKind::Interface, SymKind::Type, SymKind::Const, SymKind::Static, SymKind::Macro, SymKind::Mod, SymKind::Var,
+            SymKind::Fn,
+            SymKind::Method,
+            SymKind::Struct,
+            SymKind::Enum,
+            SymKind::Trait,
+            SymKind::Impl,
+            SymKind::Class,
+            SymKind::Interface,
+            SymKind::Type,
+            SymKind::Const,
+            SymKind::Static,
+            SymKind::Macro,
+            SymKind::Mod,
+            SymKind::Var,
         ];
         ALL.get(v as usize).copied().unwrap_or(SymKind::Var)
     }
@@ -150,10 +171,27 @@ impl SymKind {
     }
     /// Types and the containers that hold members.
     pub fn is_type(self) -> bool {
-        matches!(self, SymKind::Struct | SymKind::Enum | SymKind::Trait | SymKind::Class | SymKind::Interface | SymKind::Type)
+        matches!(
+            self,
+            SymKind::Struct
+                | SymKind::Enum
+                | SymKind::Trait
+                | SymKind::Class
+                | SymKind::Interface
+                | SymKind::Type
+        )
     }
     pub fn container(self) -> bool {
-        matches!(self, SymKind::Impl | SymKind::Class | SymKind::Mod | SymKind::Trait | SymKind::Interface | SymKind::Struct | SymKind::Enum)
+        matches!(
+            self,
+            SymKind::Impl
+                | SymKind::Class
+                | SymKind::Mod
+                | SymKind::Trait
+                | SymKind::Interface
+                | SymKind::Struct
+                | SymKind::Enum
+        )
     }
 }
 
@@ -248,7 +286,15 @@ impl Shape {
             }
         }
         let chars = if line.trim().is_empty() { 0 } else { chars };
-        Shape { indent: (indent.min(127) as u8) | if comment && chars > 0 { Shape::COMMENT } else { 0 }, len: chars.min(255) as u8 }
+        Shape {
+            indent: (indent.min(127) as u8)
+                | if comment && chars > 0 {
+                    Shape::COMMENT
+                } else {
+                    0
+                },
+            len: chars.min(255) as u8,
+        }
     }
     pub fn is_comment(self) -> bool {
         self.indent & Shape::COMMENT != 0
@@ -350,7 +396,14 @@ impl Index {
     /// 'path' for a file, 'path:line name' for a symbol, 'path/' for a directory: what a note or a copy carries.
     pub fn locate(&self, node: Node) -> String {
         match node {
-            Node::Dir(d) => format!("{}/", if d == 0 { self.name.as_str() } else { self.dirs[d as usize].path.as_str() }),
+            Node::Dir(d) => format!(
+                "{}/",
+                if d == 0 {
+                    self.name.as_str()
+                } else {
+                    self.dirs[d as usize].path.as_str()
+                }
+            ),
             Node::File(f) => self.files[f as usize].path.clone(),
             Node::Sym(s) => {
                 let o = &self.syms[s as usize];
@@ -359,10 +412,16 @@ impl Index {
         }
     }
     pub fn file_by_path(&self, path: &str) -> Option<u32> {
-        self.files.iter().position(|f| f.path == path).map(|i| i as u32)
+        self.files
+            .iter()
+            .position(|f| f.path == path)
+            .map(|i| i as u32)
     }
     pub fn dir_by_path(&self, path: &str) -> Option<u32> {
-        self.dirs.iter().position(|d| d.path == path).map(|i| i as u32)
+        self.dirs
+            .iter()
+            .position(|d| d.path == path)
+            .map(|i| i as u32)
     }
     pub fn shapes_of(&self, file: u32) -> &[Shape] {
         let f = &self.files[file as usize];

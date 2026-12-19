@@ -53,8 +53,16 @@ fn unescape(s: &str) -> String {
 impl Notes {
     pub fn add(&mut self, path: &str, line: u32, symbol: &str, text: &str, time: u64) -> u64 {
         self.next += 1;
-        self.list.push(Note { id: self.next, path: path.to_string(), line, symbol: symbol.to_string(), text: text.trim().to_string(), time });
-        self.list.sort_by(|a, b| (a.path.as_str(), a.line, a.id).cmp(&(b.path.as_str(), b.line, b.id)));
+        self.list.push(Note {
+            id: self.next,
+            path: path.to_string(),
+            line,
+            symbol: symbol.to_string(),
+            text: text.trim().to_string(),
+            time,
+        });
+        self.list
+            .sort_by(|a, b| (a.path.as_str(), a.line, a.id).cmp(&(b.path.as_str(), b.line, b.id)));
         self.next
     }
     pub fn remove(&mut self, id: u64) -> bool {
@@ -95,12 +103,29 @@ impl Notes {
         let mut notes = Notes::default();
         for line in text.lines().skip(1) {
             let mut p = line.split('\t');
-            let (Some(id), Some(time), Some(ln), Some(path), Some(symbol), Some(body)) = (p.next(), p.next(), p.next(), p.next(), p.next(), p.next()) else { continue };
-            let (Ok(id), Ok(time), Ok(ln)) = (id.parse::<u64>(), time.parse::<u64>(), ln.parse::<u32>()) else { continue };
+            let (Some(id), Some(time), Some(ln), Some(path), Some(symbol), Some(body)) =
+                (p.next(), p.next(), p.next(), p.next(), p.next(), p.next())
+            else {
+                continue;
+            };
+            let (Ok(id), Ok(time), Ok(ln)) =
+                (id.parse::<u64>(), time.parse::<u64>(), ln.parse::<u32>())
+            else {
+                continue;
+            };
             notes.next = notes.next.max(id);
-            notes.list.push(Note { id, path: unescape(path), line: ln, symbol: unescape(symbol), text: unescape(body), time });
+            notes.list.push(Note {
+                id,
+                path: unescape(path),
+                line: ln,
+                symbol: unescape(symbol),
+                text: unescape(body),
+                time,
+            });
         }
-        notes.list.sort_by(|a, b| (a.path.as_str(), a.line, a.id).cmp(&(b.path.as_str(), b.line, b.id)));
+        notes
+            .list
+            .sort_by(|a, b| (a.path.as_str(), a.line, a.id).cmp(&(b.path.as_str(), b.line, b.id)));
         notes
     }
     /// The notes as text to paste to an agent: where, then what, one block per note.
@@ -137,7 +162,13 @@ mod tests {
     #[test]
     fn notes_round_trip_with_awkward_text() {
         let mut n = Notes::default();
-        n.add("src/b.rs", 12, "impl Store", "why\ttwice?\nsecond \\ line", 100);
+        n.add(
+            "src/b.rs",
+            12,
+            "impl Store",
+            "why\ttwice?\nsecond \\ line",
+            100,
+        );
         n.add("src/a.rs", 0, "", "whole file", 101);
         let back = Notes::decode(&n.encode());
         assert_eq!(back, n);
@@ -155,9 +186,18 @@ mod tests {
     #[test]
     fn text_for_an_agent_names_path_line_and_symbol() {
         let mut n = Notes::default();
-        n.add("internal/x.go", 40, "Open", "handle the nil case\nand log it", 1);
+        n.add(
+            "internal/x.go",
+            40,
+            "Open",
+            "handle the nil case\nand log it",
+            1,
+        );
         n.add("docs", 0, "", "stale", 2);
-        assert_eq!(n.as_text(), "docs\n    stale\n\ninternal/x.go:40 (Open)\n    handle the nil case\n    and log it\n");
+        assert_eq!(
+            n.as_text(),
+            "docs\n    stale\n\ninternal/x.go:40 (Open)\n    handle the nil case\n    and log it\n"
+        );
     }
 
     #[test]
@@ -166,7 +206,10 @@ mod tests {
         let a = n.add("a.go", 30, "", "later", 1);
         n.add("a.go", 4, "", "earlier", 2);
         n.add("b.go", 1, "", "other", 3);
-        assert_eq!(n.of_path("a.go").iter().map(|x| x.line).collect::<Vec<_>>(), [4, 30]);
+        assert_eq!(
+            n.of_path("a.go").iter().map(|x| x.line).collect::<Vec<_>>(),
+            [4, 30]
+        );
         assert!(n.remove(a));
         assert_eq!(n.of_path("a.go").len(), 1);
         assert!(n.of_path("zz.go").is_empty());

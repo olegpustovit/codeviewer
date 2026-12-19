@@ -8,12 +8,19 @@ fn facts(path: &str, text: &str) -> FileFacts {
 }
 
 fn sym<'a>(f: &'a FileFacts, name: &str) -> &'a cv_core::facts::RawSym {
-    f.syms.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no symbol {name} in {:?}", f.syms.iter().map(|s| &s.name).collect::<Vec<_>>()))
+    f.syms.iter().find(|s| s.name == name).unwrap_or_else(|| {
+        panic!(
+            "no symbol {name} in {:?}",
+            f.syms.iter().map(|s| &s.name).collect::<Vec<_>>()
+        )
+    })
 }
 
 fn calls(f: &FileFacts, from: &str, qual: &str, name: &str) -> bool {
     let from = f.syms.iter().position(|s| s.name == from).unwrap() as u32;
-    f.refs.iter().any(|r| r.sym == from && r.call && f.name_of(r.name) == name && f.name_of(r.qual) == qual)
+    f.refs
+        .iter()
+        .any(|r| r.sym == from && r.call && f.name_of(r.name) == name && f.name_of(r.qual) == qual)
 }
 
 fn imports(f: &FileFacts, path: &str) -> bool {
@@ -40,12 +47,23 @@ fn rust() {
     assert_eq!(sym(&f, "helper").kind, SymKind::Fn);
     assert!(!sym(&f, "helper").public);
     assert!(sym(&f, "works").test);
-    assert!(calls(&f, "new", "Graph", "build"), "{:?}", f.refs.iter().map(|r| (r.sym, f.name_of(r.name), f.name_of(r.qual), r.call)).collect::<Vec<_>>());
+    assert!(
+        calls(&f, "new", "Graph", "build"),
+        "{:?}",
+        f.refs
+            .iter()
+            .map(|r| (r.sym, f.name_of(r.name), f.name_of(r.qual), r.call))
+            .collect::<Vec<_>>()
+    );
     assert!(calls(&f, "new", "", "helper"));
     assert!(calls(&f, "new", "", "mk"));
     assert!(calls(&f, "works", "super", "helper"));
     assert!(imports(&f, "crate::graph::Graph"));
-    assert!(f.imports.iter().any(|i| i.path == "crate::graph::build" && i.names == "mk"));
+    assert!(
+        f.imports
+            .iter()
+            .any(|i| i.path == "crate::graph::build" && i.names == "mk")
+    );
     assert!(f.shapes[3].indent & 128 != 0, "doc comment line is flagged");
 }
 
@@ -59,7 +77,10 @@ fn go() {
     assert_eq!(sym(&f, "Store").kind, SymKind::Struct);
     assert_eq!(sym(&f, "Store").doc, "Store keeps rows.");
     assert_eq!(sym(&f, "Reader").kind, SymKind::Interface);
-    assert_eq!(sym(&f, "Open").sig, "func Open(path string) (*Store, error)");
+    assert_eq!(
+        sym(&f, "Open").sig,
+        "func Open(path string) (*Store, error)"
+    );
     assert_eq!(sym(&f, "Open").cx, 2);
     assert_eq!(sym(&f, "Store.Close").kind, SymKind::Method);
     assert!(!sym(&f, "Store.flush").public);
@@ -68,7 +89,11 @@ fn go() {
     assert!(calls(&f, "Open", "fmt", "Println"));
     assert!(calls(&f, "Open", "", "Store"));
     assert!(calls(&f, "Store.Close", "s", "flush"));
-    assert!(f.imports.iter().any(|i| i.path == "example.com/app/internal/config" && i.names == "cfg"));
+    assert!(
+        f.imports
+            .iter()
+            .any(|i| i.path == "example.com/app/internal/config" && i.names == "cfg")
+    );
 }
 
 #[test]
@@ -115,8 +140,18 @@ fn python() {
     assert!(calls(&f, "open", "osp", "join"));
     assert!(calls(&f, "open", "", "load"));
     assert!(calls(&f, "main", "", "Repo"));
-    assert!(f.imports.iter().any(|i| i.path == ".util" && i.names == "load store"), "{:?}", f.imports);
-    assert!(f.imports.iter().any(|i| i.path == "os.path" && i.names.contains("osp")));
+    assert!(
+        f.imports
+            .iter()
+            .any(|i| i.path == ".util" && i.names == "load store"),
+        "{:?}",
+        f.imports
+    );
+    assert!(
+        f.imports
+            .iter()
+            .any(|i| i.path == "os.path" && i.names.contains("osp"))
+    );
 }
 
 #[test]
@@ -140,9 +175,22 @@ fn typescript_and_javascript() {
     assert!(calls(&f, "boot", "", "draw"));
     assert!(calls(&f, "paint", "this", "layout"));
     assert!(calls(&f, "paint", "", "Painter"));
-    assert!(f.imports.iter().any(|i| i.path == "./dom" && i.names == "render el"), "{:?}", f.imports);
-    assert!(f.imports.iter().any(|i| i.path == "../api" && i.names == "api"));
-    let f = facts("lib/x.jsx", "const fs = require('fs');\nfunction App() { return <Panel title=\"a\" />; }\nmodule.exports = { App };\n");
+    assert!(
+        f.imports
+            .iter()
+            .any(|i| i.path == "./dom" && i.names == "render el"),
+        "{:?}",
+        f.imports
+    );
+    assert!(
+        f.imports
+            .iter()
+            .any(|i| i.path == "../api" && i.names == "api")
+    );
+    let f = facts(
+        "lib/x.jsx",
+        "const fs = require('fs');\nfunction App() { return <Panel title=\"a\" />; }\nmodule.exports = { App };\n",
+    );
     assert_eq!(sym(&f, "App").kind, SymKind::Fn);
     assert!(imports(&f, "fs"));
     assert!(calls(&f, "App", "", "Panel"));
@@ -162,7 +210,11 @@ fn java() {
     assert!(calls(&f, "main", "l", "load"));
     assert!(calls(&f, "main", "", "helper"));
     assert!(calls(&f, "main", "", "Loader"));
-    assert!(f.imports.iter().any(|i| i.path == "com.x.util.Loader" && i.names == "Loader"));
+    assert!(
+        f.imports
+            .iter()
+            .any(|i| i.path == "com.x.util.Loader" && i.names == "Loader")
+    );
     assert!(imports(&f, "java.util.*"));
 }
 

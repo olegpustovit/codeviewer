@@ -1,0 +1,3 @@
+# Drawing helpers take the painter, a rectangle, a palette and what to draw; bundling those into structs only to satisfy a count
+# would allocate nothing and explain nothing.
+too-many-arguments-threshold = 9

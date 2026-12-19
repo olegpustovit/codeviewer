@@ -9,7 +9,11 @@ pub struct History<T> {
 
 impl<T: PartialEq + Clone> History<T> {
     pub fn new(cap: usize) -> History<T> {
-        History { items: Vec::new(), at: 0, cap: cap.max(2) }
+        History {
+            items: Vec::new(),
+            at: 0,
+            cap: cap.max(2),
+        }
     }
     /// Records a new place. Visiting the current place again records nothing; a new place drops the forward list.
     pub fn push(&mut self, place: T) {

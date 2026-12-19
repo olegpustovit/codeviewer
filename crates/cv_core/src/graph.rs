@@ -67,7 +67,11 @@ impl Graph {
             }
         };
         for r in &index.refs {
-            add(index.syms[r.from as usize].file, index.syms[r.to as usize].file, r.weight);
+            add(
+                index.syms[r.from as usize].file,
+                index.syms[r.to as usize].file,
+                r.weight,
+            );
         }
         for r in &index.file_refs {
             add(r.from, index.syms[r.to as usize].file, r.weight);
@@ -78,7 +82,11 @@ impl Graph {
             match i.target {
                 Node::File(t) => add(i.file, t, i.weight),
                 Node::Dir(d) => {
-                    for &t in index.dirs[d as usize].files.iter().filter(|&&t| !index.files[t as usize].test) {
+                    for &t in index.dirs[d as usize]
+                        .files
+                        .iter()
+                        .filter(|&&t| !index.files[t as usize].test)
+                    {
                         add(i.file, t, 1);
                     }
                 }
@@ -90,7 +98,13 @@ impl Graph {
         let file_out = Adj::build(nf, list.iter().copied());
         list.sort_unstable_by_key(|&(a, b, _)| (b, a));
         let file_in = Adj::build(nf, list.iter().map(|&(a, b, w)| (b, a, w)));
-        Graph { sym_out, sym_in, file_out, file_in, import_out }
+        Graph {
+            sym_out,
+            sym_in,
+            file_out,
+            file_in,
+            import_out,
+        }
     }
     pub fn fan_in(&self, file: u32) -> usize {
         self.file_in.of(file).len()
@@ -154,9 +168,21 @@ fn walk(adj: &Adj, start: &[u32], depth: u8, n: usize, mut each: impl FnMut(u32,
 }
 
 /// Dependency distances from 'sel' out to 'depth' steps (1..=6), in the chosen direction.
-pub fn relations(index: &Index, graph: &Graph, view: &View, sel: Node, depth: u8, direction: Direction) -> Rel {
+pub fn relations(
+    index: &Index,
+    graph: &Graph,
+    view: &View,
+    sel: Node,
+    depth: u8,
+    direction: Direction,
+) -> Rel {
     let nf = index.files.len();
-    let mut rel = Rel { out: vec![0; nf], inn: vec![0; nf], own: vec![false; nf], ..Rel::default() };
+    let mut rel = Rel {
+        out: vec![0; nf],
+        inn: vec![0; nf],
+        own: vec![false; nf],
+        ..Rel::default()
+    };
     let depth = depth.clamp(1, 6);
     match sel {
         Node::Sym(s) => {
@@ -166,7 +192,11 @@ pub fn relations(index: &Index, graph: &Graph, view: &View, sel: Node, depth: u8
             // the symbol and everything nested in it
             let mut start = vec![s];
             let mut i = s as usize + 1;
-            while i < index.syms.len() && index.syms[i].file == own_file && index.syms[i].a <= index.syms[s as usize].b && index.syms[i].depth > index.syms[s as usize].depth {
+            while i < index.syms.len()
+                && index.syms[i].file == own_file
+                && index.syms[i].a <= index.syms[s as usize].b
+                && index.syms[i].depth > index.syms[s as usize].depth
+            {
                 start.push(i as u32);
                 i += 1;
             }
@@ -285,7 +315,14 @@ mod tests {
     #[test]
     fn a_symbol_selection_walks_symbol_edges_and_reports_direct_neighbours() {
         let (index, graph, view) = chain();
-        let rel = relations(&index, &graph, &view, Node::Sym(sym(&index, "b")), 2, Direction::Both);
+        let rel = relations(
+            &index,
+            &graph,
+            &view,
+            Node::Sym(sym(&index, "b")),
+            2,
+            Direction::Both,
+        );
         assert!(rel.sym_level);
         assert_eq!(rel.sym_out, [sym(&index, "c")]);
         assert_eq!(rel.sym_in, [sym(&index, "a")]);
@@ -295,12 +332,26 @@ mod tests {
     #[test]
     fn a_directory_import_spreads_over_its_files() {
         let index = build(
-            vec![F::new("cmd/main.go", 5).import("m/lib", ""), F::new("lib/a.go", 5).package("lib"), F::new("lib/b.go", 5).package("lib"), F::new("lib/a_test.go", 5).package("lib")],
-            &[crate::facts::Manifest { dir: String::new(), kind: crate::facts::ManifestKind::Go, name: "m".into() }],
+            vec![
+                F::new("cmd/main.go", 5).import("m/lib", ""),
+                F::new("lib/a.go", 5).package("lib"),
+                F::new("lib/b.go", 5).package("lib"),
+                F::new("lib/a_test.go", 5).package("lib"),
+            ],
+            &[crate::facts::Manifest {
+                dir: String::new(),
+                kind: crate::facts::ManifestKind::Go,
+                name: "m".into(),
+            }],
         );
         let graph = Graph::build(&index);
         let main = index.file_by_path("cmd/main.go").unwrap();
-        let names: Vec<&str> = graph.file_out.of(main).iter().map(|&f| index.files[f as usize].name.as_str()).collect();
+        let names: Vec<&str> = graph
+            .file_out
+            .of(main)
+            .iter()
+            .map(|&f| index.files[f as usize].name.as_str())
+            .collect();
         assert_eq!(names, ["a.go", "b.go"]);
     }
 }

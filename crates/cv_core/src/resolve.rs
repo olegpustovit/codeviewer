@@ -20,7 +20,11 @@ fn parent_path(path: &str) -> &str {
 }
 
 fn join(dir: &str, rest: &str) -> String {
-    let mut parts: Vec<&str> = if dir.is_empty() { Vec::new() } else { dir.split('/').collect() };
+    let mut parts: Vec<&str> = if dir.is_empty() {
+        Vec::new()
+    } else {
+        dir.split('/').collect()
+    };
     for p in rest.split('/') {
         match p {
             "" | "." => {}
@@ -57,8 +61,14 @@ impl Paths<'_> {
         let mut best: Option<(usize, u32)> = None;
         for &f in list {
             let p = facts[f as usize].path.as_str();
-            if p == suffix || p.ends_with(suffix) && p.as_bytes()[p.len() - suffix.len() - 1] == b'/' {
-                let common = p.bytes().zip(from.bytes()).take_while(|(a, b)| a == b).count();
+            if p == suffix
+                || p.ends_with(suffix) && p.as_bytes()[p.len() - suffix.len() - 1] == b'/'
+            {
+                let common = p
+                    .bytes()
+                    .zip(from.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count();
                 if best.is_none_or(|(c, _)| common > c) {
                     best = Some((common, f));
                 }
@@ -88,7 +98,13 @@ fn rust_path(paths: &Paths, base: &str, segs: &[&str]) -> Option<Node> {
     None
 }
 
-fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts], manifests: &[Manifest]) -> Option<Node> {
+fn resolve_import(
+    f: &FileFacts,
+    path: &str,
+    paths: &Paths,
+    facts: &[FileFacts],
+    manifests: &[Manifest],
+) -> Option<Node> {
     let dir = parent_path(&f.path);
     match f.lang {
         Lang::Go => {
@@ -105,14 +121,21 @@ fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts],
         Lang::Rust => {
             if let Some(name) = path.strip_prefix("mod:") {
                 let base = rust_module_dir(&f.path);
-                return paths.first_file(&[format!("{}.rs", join(&base, name)), format!("{}/mod.rs", join(&base, name))]);
+                return paths.first_file(&[
+                    format!("{}.rs", join(&base, name)),
+                    format!("{}/mod.rs", join(&base, name)),
+                ]);
             }
             let segs: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
             let (&first, rest) = segs.split_first()?;
             let crate_src = |from: &str| -> Option<String> {
                 let mut best: Option<&Manifest> = None;
                 for m in manifests.iter().filter(|m| m.kind == ManifestKind::Cargo) {
-                    if (m.dir.is_empty() || from == m.dir || from.starts_with(&format!("{}/", m.dir))) && best.is_none_or(|b| m.dir.len() > b.dir.len()) {
+                    if (m.dir.is_empty()
+                        || from == m.dir
+                        || from.starts_with(&format!("{}/", m.dir)))
+                        && best.is_none_or(|b| m.dir.len() > b.dir.len())
+                    {
                         best = Some(m);
                     }
                 }
@@ -121,7 +144,9 @@ fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts],
             match first {
                 "crate" => {
                     let src = crate_src(dir)?;
-                    rust_path(paths, &src, rest).or_else(|| paths.first_file(&[format!("{src}/lib.rs"), format!("{src}/main.rs")]))
+                    rust_path(paths, &src, rest).or_else(|| {
+                        paths.first_file(&[format!("{src}/lib.rs"), format!("{src}/main.rs")])
+                    })
                 }
                 "self" => rust_path(paths, &rust_module_dir(&f.path), rest),
                 "super" => {
@@ -132,13 +157,23 @@ fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts],
                         base = parent_path(&base).to_string();
                         rest = r;
                     }
-                    rust_path(paths, &base, rest).or_else(|| paths.first_file(&[format!("{base}.rs"), format!("{base}/mod.rs"), format!("{base}/lib.rs"), format!("{base}/main.rs")]))
+                    rust_path(paths, &base, rest).or_else(|| {
+                        paths.first_file(&[
+                            format!("{base}.rs"),
+                            format!("{base}/mod.rs"),
+                            format!("{base}/lib.rs"),
+                            format!("{base}/main.rs"),
+                        ])
+                    })
                 }
                 krate => {
                     let wanted = krate.replace('-', "_");
-                    if let Some(m) = manifests.iter().find(|m| m.kind == ManifestKind::Cargo && m.name.replace('-', "_") == wanted) {
+                    if let Some(m) = manifests.iter().find(|m| {
+                        m.kind == ManifestKind::Cargo && m.name.replace('-', "_") == wanted
+                    }) {
                         let src = join(&m.dir, "src");
-                        return rust_path(paths, &src, rest).or_else(|| paths.first_file(&[format!("{src}/lib.rs")]));
+                        return rust_path(paths, &src, rest)
+                            .or_else(|| paths.first_file(&[format!("{src}/lib.rs")]));
                     }
                     // a sibling module named without a prefix (edition 2015 style, or 'use module::item' in the crate root)
                     rust_path(paths, &rust_module_dir(&f.path), &segs)
@@ -147,7 +182,11 @@ fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts],
         }
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
             let try_base = |base: String| -> Option<Node> {
-                let stripped = base.strip_suffix(".js").or_else(|| base.strip_suffix(".mjs")).or_else(|| base.strip_suffix(".jsx")).unwrap_or(&base);
+                let stripped = base
+                    .strip_suffix(".js")
+                    .or_else(|| base.strip_suffix(".mjs"))
+                    .or_else(|| base.strip_suffix(".jsx"))
+                    .unwrap_or(&base);
                 let mut c = vec![base.clone()];
                 for b in [base.as_str(), stripped] {
                     for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs", "d.ts", "mts"] {
@@ -162,19 +201,29 @@ fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts],
             if path.starts_with('.') {
                 return try_base(join(dir, path));
             }
-            for m in manifests.iter().filter(|m| m.kind == ManifestKind::Npm && !m.name.is_empty()) {
+            for m in manifests
+                .iter()
+                .filter(|m| m.kind == ManifestKind::Npm && !m.name.is_empty())
+            {
                 if path == m.name {
-                    return try_base(join(&m.dir, "src/index")).or_else(|| try_base(join(&m.dir, "index"))).or_else(|| paths.dir(&m.dir));
+                    return try_base(join(&m.dir, "src/index"))
+                        .or_else(|| try_base(join(&m.dir, "index")))
+                        .or_else(|| paths.dir(&m.dir));
                 }
                 if let Some(rest) = path.strip_prefix(&m.name).and_then(|r| r.strip_prefix('/')) {
-                    return try_base(join(&m.dir, rest)).or_else(|| try_base(join(&join(&m.dir, "src"), rest)));
+                    return try_base(join(&m.dir, rest))
+                        .or_else(|| try_base(join(&join(&m.dir, "src"), rest)));
                 }
             }
             // path aliases such as @/x or ~/x: try from each ancestor's src
-            let rest = path.strip_prefix("@/").or_else(|| path.strip_prefix("~/"))?;
+            let rest = path
+                .strip_prefix("@/")
+                .or_else(|| path.strip_prefix("~/"))?;
             let mut base = dir;
             loop {
-                if let Some(n) = try_base(join(&join(base, "src"), rest)).or_else(|| try_base(join(base, rest))) {
+                if let Some(n) =
+                    try_base(join(&join(base, "src"), rest)).or_else(|| try_base(join(base, rest)))
+                {
                     return Some(n);
                 }
                 if base.is_empty() {
@@ -189,9 +238,17 @@ fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts],
             let try_at = |base: &str| -> Option<Node> {
                 let p = join(base, &module);
                 if module.is_empty() {
-                    return paths.first_file(&[format!("{}/__init__.py", base)]).or_else(|| paths.dir(base));
+                    return paths
+                        .first_file(&[format!("{}/__init__.py", base)])
+                        .or_else(|| paths.dir(base));
                 }
-                paths.first_file(&[format!("{p}.py"), format!("{p}/__init__.py"), format!("{p}.pyi")]).or_else(|| paths.dir(&p))
+                paths
+                    .first_file(&[
+                        format!("{p}.py"),
+                        format!("{p}/__init__.py"),
+                        format!("{p}.pyi"),
+                    ])
+                    .or_else(|| paths.dir(&p))
             };
             if dots > 0 {
                 let mut base = dir;
@@ -211,12 +268,19 @@ fn resolve_import(f: &FileFacts, path: &str, paths: &Paths, facts: &[FileFacts],
                 base = parent_path(base);
             }
         }
-        Lang::C | Lang::Cpp => paths.file(&join(dir, path)).or_else(|| paths.by_suffix(path.trim_start_matches("./"), &f.path, facts)),
+        Lang::C | Lang::Cpp => paths
+            .file(&join(dir, path))
+            .or_else(|| paths.by_suffix(path.trim_start_matches("./"), &f.path, facts)),
         Lang::Java => {
             let p = path.replace('.', "/");
             if let Some(pkg) = p.strip_suffix("/*") {
                 let suffix = format!("/{pkg}");
-                return paths.dirs.iter().filter(|(d, _)| d.as_str() == pkg || d.ends_with(&suffix)).map(|(_, &d)| Node::Dir(d)).min();
+                return paths
+                    .dirs
+                    .iter()
+                    .filter(|(d, _)| d.as_str() == pkg || d.ends_with(&suffix))
+                    .map(|(_, &d)| Node::Dir(d))
+                    .min();
             }
             paths.by_suffix(&format!("{p}.java"), &f.path, facts)
         }
@@ -228,10 +292,20 @@ const SELF_NAMES: [&str; 5] = ["self", "this", "Self", "cls", "super"];
 
 pub fn resolve(input: &Input) -> Index {
     let facts = input.facts;
-    let mut index = Index { root: input.root.to_string(), name: input.name.to_string(), head: input.head.to_string(), ..Index::default() };
+    let mut index = Index {
+        root: input.root.to_string(),
+        name: input.name.to_string(),
+        head: input.head.to_string(),
+        ..Index::default()
+    };
 
     // directories
-    index.dirs.push(Dir { name: input.name.to_string(), path: String::new(), parent: NONE, ..Dir::default() });
+    index.dirs.push(Dir {
+        name: input.name.to_string(),
+        path: String::new(),
+        parent: NONE,
+        ..Dir::default()
+    });
     let mut dir_ids: HashMap<String, u32> = HashMap::new();
     dir_ids.insert(String::new(), 0);
     fn dir_of(path: &str, index: &mut Index, ids: &mut HashMap<String, u32>) -> u32 {
@@ -240,7 +314,12 @@ pub fn resolve(input: &Input) -> Index {
         }
         let parent = dir_of(parent_path(path), index, ids);
         let id = index.dirs.len() as u32;
-        index.dirs.push(Dir { name: path.rsplit('/').next().unwrap_or(path).to_string(), path: path.to_string(), parent, ..Dir::default() });
+        index.dirs.push(Dir {
+            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+            path: path.to_string(),
+            parent,
+            ..Dir::default()
+        });
         index.dirs[parent as usize].dirs.push(id);
         ids.insert(path.to_string(), id);
         id
@@ -253,8 +332,16 @@ pub fn resolve(input: &Input) -> Index {
         index.dirs[dir as usize].files.push(fi as u32);
         let sym0 = index.syms.len() as u32;
         for s in &f.syms {
-            let parent = if s.parent == NONE { NONE } else { sym0 + s.parent };
-            let depth = if parent == NONE { 0 } else { index.syms[parent as usize].depth.saturating_add(1) };
+            let parent = if s.parent == NONE {
+                NONE
+            } else {
+                sym0 + s.parent
+            };
+            let depth = if parent == NONE {
+                0
+            } else {
+                index.syms[parent as usize].depth.saturating_add(1)
+            };
             index.syms.push(Sym {
                 name: s.name.clone(),
                 kind: s.kind,
@@ -272,7 +359,9 @@ pub fn resolve(input: &Input) -> Index {
         }
         let shape = index.shapes.len() as u32;
         index.shapes.extend_from_slice(&f.shapes);
-        index.shapes.resize((shape + f.lines) as usize, Shape::default());
+        index
+            .shapes
+            .resize((shape + f.lines) as usize, Shape::default());
         index.files.push(File {
             name: f.path.rsplit('/').next().unwrap_or(&f.path).to_string(),
             path: f.path.clone(),
@@ -295,28 +384,51 @@ pub fn resolve(input: &Input) -> Index {
         st.lines += f.lines;
         st.syms += f.syms.len() as u32;
         if f.lang != Lang::Other {
-            if f.outlined { st.parsed += 1 } else { st.failed += 1 }
+            if f.outlined {
+                st.parsed += 1
+            } else {
+                st.failed += 1
+            }
         }
-        if f.lang == Lang::Go && !f.package.is_empty() && index.dirs[dir as usize].pkg.is_empty() && !f.test {
+        if f.lang == Lang::Go
+            && !f.package.is_empty()
+            && index.dirs[dir as usize].pkg.is_empty()
+            && !f.test
+        {
             index.dirs[dir as usize].pkg = f.package.clone();
         }
     }
     index.langs = stats.into_iter().collect();
-    index.langs.sort_by(|a, b| b.1.lines.cmp(&a.1.lines).then(a.0.cmp(&b.0)));
+    index
+        .langs
+        .sort_by(|a, b| b.1.lines.cmp(&a.1.lines).then(a.0.cmp(&b.0)));
     for m in input.manifests {
-        if let Some(&d) = dir_ids.get(&m.dir) {
-            if d != 0 && index.dirs[d as usize].pkg.is_empty() && m.kind != ManifestKind::Go {
-                index.dirs[d as usize].pkg = m.name.clone();
-            }
+        if let Some(&d) = dir_ids.get(&m.dir)
+            && d != 0
+            && index.dirs[d as usize].pkg.is_empty()
+            && m.kind != ManifestKind::Go
+        {
+            index.dirs[d as usize].pkg = m.name.clone();
         }
     }
 
     // imports
     let mut by_name: HashMap<&str, Vec<u32>> = HashMap::new();
     for (fi, f) in facts.iter().enumerate() {
-        by_name.entry(f.path.rsplit('/').next().unwrap_or(&f.path)).or_default().push(fi as u32);
+        by_name
+            .entry(f.path.rsplit('/').next().unwrap_or(&f.path))
+            .or_default()
+            .push(fi as u32);
     }
-    let paths = Paths { files: facts.iter().enumerate().map(|(i, f)| (f.path.as_str(), i as u32)).collect(), dirs: dir_ids, by_name };
+    let paths = Paths {
+        files: facts
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.as_str(), i as u32))
+            .collect(),
+        dirs: dir_ids,
+        by_name,
+    };
     // per file: what each bound name points at, and everything it imports
     let mut aliases: Vec<HashMap<&str, Node>> = Vec::with_capacity(facts.len());
     let mut imported: Vec<Vec<Node>> = Vec::with_capacity(facts.len());
@@ -325,7 +437,9 @@ pub fn resolve(input: &Input) -> Index {
         let mut alias = HashMap::new();
         let mut targets = Vec::new();
         for imp in &f.imports {
-            let Some(target) = resolve_import(f, &imp.path, &paths, facts, input.manifests) else { continue };
+            let Some(target) = resolve_import(f, &imp.path, &paths, facts, input.manifests) else {
+                continue;
+            };
             if target == Node::File(fi as u32) {
                 continue;
             }
@@ -341,7 +455,15 @@ pub fn resolve(input: &Input) -> Index {
                 if let Node::Dir(d) = target {
                     let pkg = index.dirs[d as usize].pkg.as_str();
                     let seg = imp.path.rsplit('/').next().unwrap_or("");
-                    let name = facts.iter().find(|x| !x.package.is_empty() && x.package == pkg && parent_path(&x.path) == index.dirs[d as usize].path).map(|x| x.package.as_str()).unwrap_or(seg);
+                    let name = facts
+                        .iter()
+                        .find(|x| {
+                            !x.package.is_empty()
+                                && x.package == pkg
+                                && parent_path(&x.path) == index.dirs[d as usize].path
+                        })
+                        .map(|x| x.package.as_str())
+                        .unwrap_or(seg);
                     alias.insert(name, target);
                 }
             }
@@ -349,8 +471,15 @@ pub fn resolve(input: &Input) -> Index {
         aliases.push(alias);
         imported.push(targets);
     }
-    index.imports = import_weights.into_iter().map(|((file, target), weight)| Import { file, target, weight }).collect();
-    index.imports.sort_by(|a, b| (a.file, a.target).cmp(&(b.file, b.target)));
+    index.imports = import_weights
+        .into_iter()
+        .map(|((file, target), weight)| Import {
+            file,
+            target,
+            weight,
+        })
+        .collect();
+    index.imports.sort_by_key(|a| (a.file, a.target));
 
     // names
     let mut defs: HashMap<&str, Vec<u32>> = HashMap::new();
@@ -385,14 +514,28 @@ pub fn resolve(input: &Input) -> Index {
         let family = f.lang.family();
         for r in &f.refs {
             let name = f.name_of(r.name);
-            let Some(cands) = defs.get(name) else { continue };
+            let Some(cands) = defs.get(name) else {
+                continue;
+            };
             index.seen_refs += 1;
             let qual = f.name_of(r.qual);
-            let from = if r.sym == NONE { NONE } else { file.sym0 + r.sym };
-            let alias_target = if qual.is_empty() { None } else { aliases[fi as usize].get(qual).copied() };
+            let from = if r.sym == NONE {
+                NONE
+            } else {
+                file.sym0 + r.sym
+            };
+            let alias_target = if qual.is_empty() {
+                None
+            } else {
+                aliases[fi as usize].get(qual).copied()
+            };
             let name_target = aliases[fi as usize].get(name).copied();
             let self_qual = SELF_NAMES.contains(&qual);
-            let from_top = if from == NONE { NONE } else { index.top_of(from) };
+            let from_top = if from == NONE {
+                NONE
+            } else {
+                index.top_of(from)
+            };
             scored.clear();
             let mut in_family = 0;
             for &c in cands {
@@ -408,10 +551,19 @@ pub fn resolve(input: &Input) -> Index {
                 in_family += 1;
                 let mut score = 0i32;
                 if !qual.is_empty() {
-                    let container = if cs.parent != NONE { short_name(&index.syms[cs.parent as usize].name) } else { "" };
+                    let container = if cs.parent != NONE {
+                        short_name(&index.syms[cs.parent as usize].name)
+                    } else {
+                        ""
+                    };
                     let own = &cs.name[..cs.name.len() - name.len()];
                     let own = own.trim_end_matches(['.', ':']);
-                    if container == qual || (!own.is_empty() && short_name(own) == qual) || (cs.parent != NONE && index.syms[cs.parent as usize].name.ends_with(qual) && index.syms[cs.parent as usize].kind == SymKind::Impl) {
+                    if container == qual
+                        || (!own.is_empty() && short_name(own) == qual)
+                        || (cs.parent != NONE
+                            && index.syms[cs.parent as usize].name.ends_with(qual)
+                            && index.syms[cs.parent as usize].kind == SymKind::Impl)
+                    {
                         score += 1000;
                     }
                     if alias_target.is_some_and(|t| within(cs.file, t, &index)) {
@@ -427,8 +579,15 @@ pub fn resolve(input: &Input) -> Index {
                 if cs.file == fi {
                     score += 300;
                 } else if cf.dir == file.dir {
-                    score += if matches!(f.lang, Lang::Go | Lang::Java | Lang::Swift) { 260 } else { 200 };
-                } else if imported[fi as usize].iter().any(|&t| within(cs.file, t, &index)) {
+                    score += if matches!(f.lang, Lang::Go | Lang::Java | Lang::Swift) {
+                        260
+                    } else {
+                        200
+                    };
+                } else if imported[fi as usize]
+                    .iter()
+                    .any(|&t| within(cs.file, t, &index))
+                {
                     score += 220;
                 } else if f.lang == Lang::Swift {
                     // one module per target directory tree: siblings under the same top-level directory see each other
@@ -438,15 +597,33 @@ pub fn resolve(input: &Input) -> Index {
                     }
                 }
                 // an unqualified method call on some value says nothing about which type it is
-                if !qual.is_empty() && score < 500 && cs.kind == SymKind::Method && alias_target.is_none() && !self_qual && cs.file != fi {
+                if !qual.is_empty()
+                    && score < 500
+                    && cs.kind == SymKind::Method
+                    && alias_target.is_none()
+                    && !self_qual
+                    && cs.file != fi
+                {
                     score -= 150;
                 }
-                if qual.is_empty() && cs.kind == SymKind::Method && cs.file != fi && f.lang != Lang::Rust {
+                if qual.is_empty()
+                    && cs.kind == SymKind::Method
+                    && cs.file != fi
+                    && f.lang != Lang::Rust
+                {
                     score -= 120;
                 }
                 if r.call {
-                    score += if cs.kind.callable() || cs.kind == SymKind::Macro { 30 } else if cs.kind.is_type() { 20 } else { -40 };
-                } else if cs.kind.is_type() || matches!(cs.kind, SymKind::Const | SymKind::Static | SymKind::Var) {
+                    score += if cs.kind.callable() || cs.kind == SymKind::Macro {
+                        30
+                    } else if cs.kind.is_type() {
+                        20
+                    } else {
+                        -40
+                    };
+                } else if cs.kind.is_type()
+                    || matches!(cs.kind, SymKind::Const | SymKind::Static | SymKind::Var)
+                {
                     score += 30;
                 }
                 if cs.test && !file.test {
@@ -462,7 +639,11 @@ pub fn resolve(input: &Input) -> Index {
             let best = scored[0].0;
             let local = best >= 190;
             let ties = scored.iter().take_while(|s| s.0 == best).count();
-            let accept = if local { ties <= 2 || best >= 500 } else { in_family == 1 && name.len() >= 5 && best > -100 };
+            let accept = if local {
+                ties <= 2 || best >= 500
+            } else {
+                in_family == 1 && name.len() >= 5 && best > -100
+            };
             if !accept {
                 index.unresolved += 1;
                 continue;
@@ -470,18 +651,22 @@ pub fn resolve(input: &Input) -> Index {
             for &(_, to) in scored.iter().take(if local { ties.min(2) } else { 1 }) {
                 if from == NONE {
                     *file_edges.entry((fi, to)).or_insert(0) += r.count;
-                } else if to != from && !is_ancestor(&index, to, from) {
-                    *edges.entry((from, to)).or_insert(0) += r.count;
-                } else if to != from && r.call {
+                } else if to != from && (r.call || !is_ancestor(&index, to, from)) {
                     *edges.entry((from, to)).or_insert(0) += r.count;
                 }
             }
         }
     }
-    index.refs = edges.into_iter().map(|((from, to), weight)| Ref { from, to, weight }).collect();
-    index.refs.sort_by(|a, b| (a.from, a.to).cmp(&(b.from, b.to)));
-    index.file_refs = file_edges.into_iter().map(|((from, to), weight)| Ref { from, to, weight }).collect();
-    index.file_refs.sort_by(|a, b| (a.from, a.to).cmp(&(b.from, b.to)));
+    index.refs = edges
+        .into_iter()
+        .map(|((from, to), weight)| Ref { from, to, weight })
+        .collect();
+    index.refs.sort_by_key(|a| (a.from, a.to));
+    index.file_refs = file_edges
+        .into_iter()
+        .map(|((from, to), weight)| Ref { from, to, weight })
+        .collect();
+    index.file_refs.sort_by_key(|a| (a.from, a.to));
     index
 }
 
@@ -522,12 +707,32 @@ pub mod testing {
             self
         }
         pub fn import(mut self, path: &str, names: &str) -> F {
-            self.0.imports.push(RawImport { path: path.into(), names: names.into() });
+            self.0.imports.push(RawImport {
+                path: path.into(),
+                names: names.into(),
+            });
             self
         }
         pub fn sym(mut self, name: &str, kind: SymKind, a: u32, b: u32) -> F {
-            let parent = self.0.syms.iter().rposition(|s| s.a <= a && s.b >= b).map(|i| i as u32).unwrap_or(NONE);
-            self.0.syms.push(RawSym { name: name.into(), kind, a, b, parent, sig: format!("{} {name}()", kind.name()), doc: String::new(), public: true, test: false, cx: 1 });
+            let parent = self
+                .0
+                .syms
+                .iter()
+                .rposition(|s| s.a <= a && s.b >= b)
+                .map(|i| i as u32)
+                .unwrap_or(NONE);
+            self.0.syms.push(RawSym {
+                name: name.into(),
+                kind,
+                a,
+                b,
+                parent,
+                sig: format!("{} {name}()", kind.name()),
+                doc: String::new(),
+                public: true,
+                test: false,
+                cx: 1,
+            });
             self
         }
         fn name(&mut self, n: &str) -> u32 {
@@ -548,8 +753,18 @@ pub mod testing {
                 None => ("", name),
             };
             let (n, q) = (self.name(name), self.name(qual));
-            let sym = if self.0.syms.is_empty() { NONE } else { self.0.syms.len() as u32 - 1 };
-            self.0.refs.push(RawRef { sym, name: n, qual: q, call, count: 1 });
+            let sym = if self.0.syms.is_empty() {
+                NONE
+            } else {
+                self.0.syms.len() as u32 - 1
+            };
+            self.0.refs.push(RawRef {
+                sym,
+                name: n,
+                qual: q,
+                call,
+                count: 1,
+            });
             self
         }
         pub fn call(self, name: &str) -> F {
@@ -563,11 +778,21 @@ pub mod testing {
     pub fn build(files: Vec<F>, manifests: &[Manifest]) -> Index {
         let mut facts: Vec<FileFacts> = files.into_iter().map(|f| f.0).collect();
         facts.sort_by(|a, b| a.path.cmp(&b.path));
-        resolve(&Input { root: "/repo", name: "repo", head: "abc1234", facts: &facts, manifests })
+        resolve(&Input {
+            root: "/repo",
+            name: "repo",
+            head: "abc1234",
+            facts: &facts,
+            manifests,
+        })
     }
 
     pub fn sym(index: &Index, name: &str) -> u32 {
-        index.syms.iter().position(|s| s.name == name).unwrap_or_else(|| panic!("no symbol {name}")) as u32
+        index
+            .syms
+            .iter()
+            .position(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no symbol {name}")) as u32
     }
 
     pub fn has_ref(index: &Index, from: &str, to: &str) -> bool {
@@ -582,13 +807,32 @@ mod tests {
     use super::*;
 
     fn go_mod() -> Vec<Manifest> {
-        vec![Manifest { dir: String::new(), kind: ManifestKind::Go, name: "example.com/app".into() }]
+        vec![Manifest {
+            dir: String::new(),
+            kind: ManifestKind::Go,
+            name: "example.com/app".into(),
+        }]
     }
 
     #[test]
     fn directories_files_and_symbols_get_dense_ids() {
-        let index = build(vec![F::new("cmd/app/main.go", 10).sym("main", SymKind::Fn, 1, 5), F::new("internal/store/store.go", 20).sym("Store", SymKind::Struct, 1, 4).sym("Store.Get", SymKind::Method, 6, 9)], &[]);
-        assert_eq!(index.dirs.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["", "cmd", "cmd/app", "internal", "internal/store"]);
+        let index = build(
+            vec![
+                F::new("cmd/app/main.go", 10).sym("main", SymKind::Fn, 1, 5),
+                F::new("internal/store/store.go", 20)
+                    .sym("Store", SymKind::Struct, 1, 4)
+                    .sym("Store.Get", SymKind::Method, 6, 9),
+            ],
+            &[],
+        );
+        assert_eq!(
+            index
+                .dirs
+                .iter()
+                .map(|d| d.path.as_str())
+                .collect::<Vec<_>>(),
+            ["", "cmd", "cmd/app", "internal", "internal/store"]
+        );
         assert_eq!(index.files[1].sym0..index.files[1].sym1, 1..3);
         assert_eq!(index.total_lines, 30);
         assert_eq!(index.sym_at_line(1, 7), Some(2));
@@ -599,32 +843,73 @@ mod tests {
     fn a_go_import_resolves_to_the_package_directory_and_gates_a_qualified_call() {
         let index = build(
             vec![
-                F::new("cmd/app/main.go", 10).package("main").import("example.com/app/internal/store", "").sym("main", SymKind::Fn, 1, 5).call("store.Open"),
-                F::new("internal/store/store.go", 20).package("store").sym("Open", SymKind::Fn, 1, 4),
-                F::new("internal/other/other.go", 20).package("other").sym("Open", SymKind::Fn, 1, 4),
+                F::new("cmd/app/main.go", 10)
+                    .package("main")
+                    .import("example.com/app/internal/store", "")
+                    .sym("main", SymKind::Fn, 1, 5)
+                    .call("store.Open"),
+                F::new("internal/store/store.go", 20).package("store").sym(
+                    "Open",
+                    SymKind::Fn,
+                    1,
+                    4,
+                ),
+                F::new("internal/other/other.go", 20).package("other").sym(
+                    "Open",
+                    SymKind::Fn,
+                    1,
+                    4,
+                ),
             ],
             &go_mod(),
         );
         assert_eq!(index.imports.len(), 1);
-        assert_eq!(index.imports[0].target, Node::Dir(index.dir_by_path("internal/store").unwrap()));
+        assert_eq!(
+            index.imports[0].target,
+            Node::Dir(index.dir_by_path("internal/store").unwrap())
+        );
         let main = sym(&index, "main");
-        let targets: Vec<u32> = index.refs.iter().filter(|r| r.from == main).map(|r| r.to).collect();
-        assert_eq!(targets, [index.files[index.file_by_path("internal/store/store.go").unwrap() as usize].sym0]);
+        let targets: Vec<u32> = index
+            .refs
+            .iter()
+            .filter(|r| r.from == main)
+            .map(|r| r.to)
+            .collect();
+        assert_eq!(
+            targets,
+            [index.files[index.file_by_path("internal/store/store.go").unwrap() as usize].sym0]
+        );
     }
 
     #[test]
     fn the_same_package_beats_a_stranger_and_ambiguous_strangers_are_dropped() {
         let index = build(
             vec![
-                F::new("a/x.go", 10).sym("run", SymKind::Fn, 1, 5).call("helper").call("faraway").call("Shutdown"),
+                F::new("a/x.go", 10)
+                    .sym("run", SymKind::Fn, 1, 5)
+                    .call("helper")
+                    .call("faraway")
+                    .call("Shutdown"),
                 F::new("a/y.go", 10).sym("helper", SymKind::Fn, 1, 5),
-                F::new("b/z.go", 10).sym("helper", SymKind::Fn, 1, 5).sym("faraway", SymKind::Fn, 6, 7).sym("Shutdown", SymKind::Fn, 8, 9),
+                F::new("b/z.go", 10)
+                    .sym("helper", SymKind::Fn, 1, 5)
+                    .sym("faraway", SymKind::Fn, 6, 7)
+                    .sym("Shutdown", SymKind::Fn, 8, 9),
                 F::new("c/z.go", 10).sym("faraway", SymKind::Fn, 1, 5),
             ],
             &[],
         );
         let run = sym(&index, "run");
-        let to: Vec<&str> = index.refs.iter().filter(|r| r.from == run).map(|r| index.files[index.syms[r.to as usize].file as usize].path.as_str()).collect();
+        let to: Vec<&str> = index
+            .refs
+            .iter()
+            .filter(|r| r.from == run)
+            .map(|r| {
+                index.files[index.syms[r.to as usize].file as usize]
+                    .path
+                    .as_str()
+            })
+            .collect();
         // helper in the same directory; Shutdown is unique in the repository; faraway is ambiguous and far, so dropped
         assert_eq!(to, ["a/y.go", "b/z.go"]);
         assert_eq!(index.unresolved, 1);
@@ -634,36 +919,82 @@ mod tests {
     fn a_qualifier_naming_the_container_picks_that_type() {
         let index = build(
             vec![
-                F::new("src/a.rs", 30).sym("impl Parser", SymKind::Impl, 1, 10).sym("new", SymKind::Method, 2, 4).sym("impl Lexer", SymKind::Impl, 11, 20).sym("new", SymKind::Method, 12, 14).sym("start", SymKind::Fn, 21, 30).call("Lexer.new"),
+                F::new("src/a.rs", 30)
+                    .sym("impl Parser", SymKind::Impl, 1, 10)
+                    .sym("new", SymKind::Method, 2, 4)
+                    .sym("impl Lexer", SymKind::Impl, 11, 20)
+                    .sym("new", SymKind::Method, 12, 14)
+                    .sym("start", SymKind::Fn, 21, 30)
+                    .call("Lexer.new"),
             ],
             &[],
         );
         let start = sym(&index, "start");
-        let to: Vec<u32> = index.refs.iter().filter(|r| r.from == start).map(|r| index.syms[r.to as usize].a).collect();
+        let to: Vec<u32> = index
+            .refs
+            .iter()
+            .filter(|r| r.from == start)
+            .map(|r| index.syms[r.to as usize].a)
+            .collect();
         assert_eq!(to, [12]);
     }
 
     #[test]
     fn rust_use_paths_reach_module_files() {
-        let manifests = vec![Manifest { dir: "crates/core".into(), kind: ManifestKind::Cargo, name: "my-core".into() }, Manifest { dir: "crates/app".into(), kind: ManifestKind::Cargo, name: "app".into() }];
+        let manifests = vec![
+            Manifest {
+                dir: "crates/core".into(),
+                kind: ManifestKind::Cargo,
+                name: "my-core".into(),
+            },
+            Manifest {
+                dir: "crates/app".into(),
+                kind: ManifestKind::Cargo,
+                name: "app".into(),
+            },
+        ];
         let index = build(
             vec![
                 F::new("crates/core/src/lib.rs", 5).import("mod:graph", "graph"),
                 F::new("crates/core/src/graph.rs", 20).sym("build", SymKind::Fn, 1, 9),
-                F::new("crates/core/src/flow/mod.rs", 20).import("crate::graph::build", "build").import("super::graph", "graph").sym("levels", SymKind::Fn, 1, 9).call("build"),
-                F::new("crates/app/src/main.rs", 20).import("my_core::graph::build", "build").sym("main", SymKind::Fn, 1, 9).call("build"),
+                F::new("crates/core/src/flow/mod.rs", 20)
+                    .import("crate::graph::build", "build")
+                    .import("super::graph", "graph")
+                    .sym("levels", SymKind::Fn, 1, 9)
+                    .call("build"),
+                F::new("crates/app/src/main.rs", 20)
+                    .import("my_core::graph::build", "build")
+                    .sym("main", SymKind::Fn, 1, 9)
+                    .call("build"),
                 F::new("crates/app/src/build.rs", 20).sym("build", SymKind::Fn, 1, 9),
             ],
             &manifests,
         );
         let graph = Node::File(index.file_by_path("crates/core/src/graph.rs").unwrap());
-        let of = |p: &str| -> Vec<Node> { let f = index.file_by_path(p).unwrap(); index.imports.iter().filter(|i| i.file == f).map(|i| i.target).collect() };
+        let of = |p: &str| -> Vec<Node> {
+            let f = index.file_by_path(p).unwrap();
+            index
+                .imports
+                .iter()
+                .filter(|i| i.file == f)
+                .map(|i| i.target)
+                .collect()
+        };
         assert_eq!(of("crates/core/src/lib.rs"), [graph]);
         assert_eq!(of("crates/core/src/flow/mod.rs"), [graph]);
         assert_eq!(of("crates/app/src/main.rs"), [graph]);
         // main.rs imports 'build' from the other crate, so the sibling build.rs is not what it calls
         let main = sym(&index, "main");
-        let to: Vec<&str> = index.refs.iter().filter(|r| r.from == main).map(|r| index.files[index.syms[r.to as usize].file as usize].path.as_str()).collect();
+        let to: Vec<&str> = index
+            .refs
+            .iter()
+            .filter(|r| r.from == main)
+            .map(|r| {
+                index.files[index.syms[r.to as usize].file as usize]
+                    .path
+                    .as_str()
+            })
+            .collect();
         assert_eq!(to, ["crates/core/src/graph.rs"]);
     }
 
@@ -671,13 +1002,19 @@ mod tests {
     fn relative_module_specifiers_python_modules_includes_and_java_imports_resolve() {
         let index = build(
             vec![
-                F::new("web/src/app.ts", 5).import("./util/format.js", "fmt").import("../lib", "lib"),
+                F::new("web/src/app.ts", 5)
+                    .import("./util/format.js", "fmt")
+                    .import("../lib", "lib"),
                 F::new("web/src/util/format.ts", 5),
                 F::new("web/lib/index.ts", 5),
-                F::new("py/pkg/a.py", 5).import(".b", "thing").import("pkg.sub.c", "c"),
+                F::new("py/pkg/a.py", 5)
+                    .import(".b", "thing")
+                    .import("pkg.sub.c", "c"),
                 F::new("py/pkg/b.py", 5),
                 F::new("py/pkg/sub/c.py", 5),
-                F::new("native/src/render.c", 5).import("render.h", "").import("util/math.h", ""),
+                F::new("native/src/render.c", 5)
+                    .import("render.h", "")
+                    .import("util/math.h", ""),
                 F::new("native/src/render.h", 5),
                 F::new("native/include/util/math.h", 5),
                 F::new("java/src/com/x/App.java", 5).import("com.x.store.Store", "Store"),
@@ -687,24 +1024,56 @@ mod tests {
         );
         let of = |p: &str| -> Vec<String> {
             let f = index.file_by_path(p).unwrap();
-            index.imports.iter().filter(|i| i.file == f).map(|i| index.locate(i.target)).collect()
+            index
+                .imports
+                .iter()
+                .filter(|i| i.file == f)
+                .map(|i| index.locate(i.target))
+                .collect()
         };
-        assert_eq!(of("web/src/app.ts"), ["web/lib/index.ts", "web/src/util/format.ts"]);
+        assert_eq!(
+            of("web/src/app.ts"),
+            ["web/lib/index.ts", "web/src/util/format.ts"]
+        );
         assert_eq!(of("py/pkg/a.py"), ["py/pkg/b.py", "py/pkg/sub/c.py"]);
-        assert_eq!(of("native/src/render.c"), ["native/include/util/math.h", "native/src/render.h"]);
-        assert_eq!(of("java/src/com/x/App.java"), ["java/src/com/x/store/Store.java"]);
+        assert_eq!(
+            of("native/src/render.c"),
+            ["native/include/util/math.h", "native/src/render.h"]
+        );
+        assert_eq!(
+            of("java/src/com/x/App.java"),
+            ["java/src/com/x/store/Store.java"]
+        );
     }
 
     #[test]
     fn languages_do_not_resolve_into_each_other() {
-        let index = build(vec![F::new("a/x.go", 10).sym("run", SymKind::Fn, 1, 5).call("render"), F::new("a/y.ts", 10).sym("render", SymKind::Fn, 1, 5)], &[]);
+        let index = build(
+            vec![
+                F::new("a/x.go", 10)
+                    .sym("run", SymKind::Fn, 1, 5)
+                    .call("render"),
+                F::new("a/y.ts", 10).sym("render", SymKind::Fn, 1, 5),
+            ],
+            &[],
+        );
         assert!(index.refs.is_empty());
     }
 
     #[test]
     fn history_lands_on_files() {
         let mut index = build(vec![F::new("a.go", 3)], &[]);
-        apply_history(&mut index, &HashMap::from([("a.go".to_string(), (7, 2, 1_700_000_000))]));
-        assert_eq!((index.files[0].churn, index.files[0].recent, index.files[0].last), (7, 2, 1_700_000_000));
+        apply_history(
+            &mut index,
+            &HashMap::from([("a.go".to_string(), (7, 2, 1_700_000_000))]),
+        );
+        assert_eq!(
+            (
+                index.files[0].churn,
+                index.files[0].recent,
+                index.files[0].last
+            ),
+            (7, 2, 1_700_000_000)
+        );
     }
 }

@@ -4,7 +4,7 @@ use cv_core::model::Lang;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,8 +61,18 @@ const KNOWN: [(&str, &[&str], &str, &[Lang]); 7] = [
     ("gopls", &[], "Go", &[Lang::Go]),
     ("rust-analyzer", &[], "Rust", &[Lang::Rust]),
     ("clangd", &[], "C, C++", &[Lang::C, Lang::Cpp]),
-    ("pyright-langserver", &["--stdio"], "Python", &[Lang::Python]),
-    ("typescript-language-server", &["--stdio"], "TypeScript, JavaScript", &[Lang::TypeScript, Lang::Tsx, Lang::JavaScript]),
+    (
+        "pyright-langserver",
+        &["--stdio"],
+        "Python",
+        &[Lang::Python],
+    ),
+    (
+        "typescript-language-server",
+        &["--stdio"],
+        "TypeScript, JavaScript",
+        &[Lang::TypeScript, Lang::Tsx, Lang::JavaScript],
+    ),
     ("jdtls", &[], "Java", &[Lang::Java]),
     ("sourcekit-lsp", &[], "Swift", &[Lang::Swift]),
 ];
@@ -71,8 +81,17 @@ fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     // GUI launches get a short PATH: also look where toolchains usually install
-    let extra = home.iter().flat_map(|h| [h.join("go/bin"), h.join(".cargo/bin"), h.join(".local/bin")]).chain([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
-    std::env::split_paths(&path).chain(extra).map(|d| d.join(name)).find(|p| p.is_file())
+    let extra = home
+        .iter()
+        .flat_map(|h| [h.join("go/bin"), h.join(".cargo/bin"), h.join(".local/bin")])
+        .chain([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ]);
+    std::env::split_paths(&path)
+        .chain(extra)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
 }
 
 fn send(stdin: &mut ChildStdin, body: &str) -> std::io::Result<()> {
@@ -116,12 +135,13 @@ fn from_uri(u: &str) -> Option<PathBuf> {
     let raw = rest.as_bytes();
     let mut i = 0;
     while i < raw.len() {
-        if raw[i] == b'%' && i + 2 < raw.len() {
-            if let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
-                bytes.push(v);
-                i += 3;
-                continue;
-            }
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16)
+        {
+            bytes.push(v);
+            i += 3;
+            continue;
         }
         bytes.push(raw[i]);
         i += 1;
@@ -135,26 +155,51 @@ fn response_id(msg: &str) -> Option<u32> {
         return None;
     }
     let at = msg.find("\"id\":")?;
-    msg[at + 5..].trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    msg[at + 5..]
+        .trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// The first location in a definition result: its uri and zero-based line. Enough for Location, Location[] and LocationLink[].
 pub fn first_location(msg: &str) -> Option<(PathBuf, u32)> {
-    let key = if msg.contains("\"targetUri\"") { "\"targetUri\":" } else { "\"uri\":" };
+    let key = if msg.contains("\"targetUri\"") {
+        "\"targetUri\":"
+    } else {
+        "\"uri\":"
+    };
     let at = msg.find(key)? + key.len();
     let rest = msg[at..].trim_start().strip_prefix('"')?;
     let path = from_uri(&rest[..rest.find('"')?])?;
-    let range_key = if key == "\"targetUri\":" { "\"targetSelectionRange\"" } else { "\"range\"" };
+    let range_key = if key == "\"targetUri\":" {
+        "\"targetSelectionRange\""
+    } else {
+        "\"range\""
+    };
     let from = msg[at..].find(range_key).map_or(at, |r| at + r);
     let line_at = msg[from..].find("\"line\":")? + from + 7;
-    let line = msg[line_at..].trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    let line = msg[line_at..]
+        .trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
     Some((path, line))
 }
 
 impl Conn {
     fn start(program: &Path, args: &[&str], root: &Path) -> Result<(Conn, u32), String> {
         let t = Instant::now();
-        let mut child = Command::new(program).args(args).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("could not start: {e}"))?;
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("could not start: {e}"))?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let (tx, replies) = channel();
@@ -180,20 +225,35 @@ impl Conn {
                     return;
                 }
                 let mut body = vec![0u8; length];
-                if reader.read_exact(&mut body).is_err() || tx.send(String::from_utf8_lossy(&body).into_owned()).is_err() {
+                if reader.read_exact(&mut body).is_err()
+                    || tx
+                        .send(String::from_utf8_lossy(&body).into_owned())
+                        .is_err()
+                {
                     return;
                 }
             }
         });
-        let mut conn = Conn { child, stdin, replies, next_id: 1, opened: Vec::new() };
+        let mut conn = Conn {
+            child,
+            stdin,
+            replies,
+            next_id: 1,
+            opened: Vec::new(),
+        };
         let root_uri = json_str(&uri(root));
         let init = format!(
             "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"processId\":{},\"rootUri\":{root_uri},\"capabilities\":{{\"textDocument\":{{\"definition\":{{\"linkSupport\":true}}}}}},\"workspaceFolders\":[{{\"uri\":{root_uri},\"name\":\"root\"}}]}}}}",
             std::process::id()
         );
         send(&mut conn.stdin, &init).map_err(|e| format!("could not write: {e}"))?;
-        conn.wait(1, Duration::from_secs(20)).ok_or("no answer to initialize within 20 s")?;
-        send(&mut conn.stdin, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}").map_err(|e| e.to_string())?;
+        conn.wait(1, Duration::from_secs(20))
+            .ok_or("no answer to initialize within 20 s")?;
+        send(
+            &mut conn.stdin,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
+        )
+        .map_err(|e| e.to_string())?;
         Ok((conn, t.elapsed().as_millis() as u32))
     }
 
@@ -208,17 +268,28 @@ impl Conn {
         }
     }
 
-    fn definition(&mut self, file: &Path, language_id: &str, line: u32, character: u32) -> Option<(PathBuf, u32)> {
+    fn definition(
+        &mut self,
+        file: &Path,
+        language_id: &str,
+        line: u32,
+        character: u32,
+    ) -> Option<(PathBuf, u32)> {
         let u = json_str(&uri(file));
         if !self.opened.iter().any(|p| p == file) {
             let text = std::fs::read_to_string(file).ok()?;
-            let open = format!("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":{u},\"languageId\":\"{language_id}\",\"version\":1,\"text\":{}}}}}}}", json_str(&text));
+            let open = format!(
+                "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":{u},\"languageId\":\"{language_id}\",\"version\":1,\"text\":{}}}}}}}",
+                json_str(&text)
+            );
             send(&mut self.stdin, &open).ok()?;
             self.opened.push(file.to_path_buf());
         }
         self.next_id += 1;
         let id = self.next_id;
-        let ask = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":{u}}},\"position\":{{\"line\":{line},\"character\":{character}}}}}}}");
+        let ask = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":{u}}},\"position\":{{\"line\":{line},\"character\":{character}}}}}}}"
+        );
         send(&mut self.stdin, &ask).ok()?;
         let reply = self.wait(id, Duration::from_secs(8))?;
         first_location(&reply)
@@ -247,11 +318,30 @@ impl Servers {
             .iter()
             .map(|&(name, args, languages, langs)| {
                 let path = on_path(name);
-                let state = if path.is_some() { State::Found } else { State::NotFound };
-                Slot { server: Server { name, languages, path, state, asked: 0, answered: 0 }, args, langs, conn: None }
+                let state = if path.is_some() {
+                    State::Found
+                } else {
+                    State::NotFound
+                };
+                Slot {
+                    server: Server {
+                        name,
+                        languages,
+                        path,
+                        state,
+                        asked: 0,
+                        answered: 0,
+                    },
+                    args,
+                    langs,
+                    conn: None,
+                }
             })
             .collect();
-        Servers { root: root.to_path_buf(), slots }
+        Servers {
+            root: root.to_path_buf(),
+            slots,
+        }
     }
 
     pub fn status(&self) -> Vec<Server> {
@@ -261,11 +351,15 @@ impl Servers {
     /// Starts the server of a language if it is on PATH and not running. Returns whether it answered.
     pub fn start(&mut self, lang: Lang) -> bool {
         let root = self.root.clone();
-        let Some(slot) = self.slots.iter_mut().find(|s| s.langs.contains(&lang)) else { return false };
+        let Some(slot) = self.slots.iter_mut().find(|s| s.langs.contains(&lang)) else {
+            return false;
+        };
         if slot.conn.is_some() {
             return true;
         }
-        let Some(path) = slot.server.path.clone() else { return false };
+        let Some(path) = slot.server.path.clone() else {
+            return false;
+        };
         if matches!(slot.server.state, State::Failed(_)) {
             return false;
         }
@@ -283,13 +377,22 @@ impl Servers {
     }
 
     /// Asks the language's server where the name at a zero-based position is defined: (file, zero-based line).
-    pub fn definition(&mut self, file: &Path, lang: Lang, line: u32, character: u32) -> Option<(PathBuf, u32)> {
+    pub fn definition(
+        &mut self,
+        file: &Path,
+        lang: Lang,
+        line: u32,
+        character: u32,
+    ) -> Option<(PathBuf, u32)> {
         if !self.start(lang) {
             return None;
         }
         let slot = self.slots.iter_mut().find(|s| s.langs.contains(&lang))?;
         slot.server.asked += 1;
-        let found = slot.conn.as_mut()?.definition(file, language_id(lang), line, character);
+        let found = slot
+            .conn
+            .as_mut()?
+            .definition(file, language_id(lang), line, character);
         if found.is_some() {
             slot.server.answered += 1;
         }
@@ -304,7 +407,10 @@ mod tests {
     #[test]
     fn locations_are_read_from_every_result_shape() {
         let single = r#"{"jsonrpc":"2.0","id":2,"result":{"uri":"file:///r/a%20b/x.go","range":{"start":{"line":41,"character":5},"end":{"line":41,"character":9}}}}"#;
-        assert_eq!(first_location(single), Some((PathBuf::from("/r/a b/x.go"), 41)));
+        assert_eq!(
+            first_location(single),
+            Some((PathBuf::from("/r/a b/x.go"), 41))
+        );
         let list = r#"{"id":3,"result":[{"uri":"file:///r/y.rs","range":{"start":{"line":7,"character":0},"end":{"line":7,"character":3}}}]}"#;
         assert_eq!(first_location(list), Some((PathBuf::from("/r/y.rs"), 7)));
         let link = r#"{"id":4,"result":[{"originSelectionRange":{"start":{"line":1,"character":0},"end":{"line":1,"character":2}},"targetUri":"file:///r/z.ts","targetRange":{"start":{"line":10,"character":0},"end":{"line":20,"character":1}},"targetSelectionRange":{"start":{"line":12,"character":9},"end":{"line":12,"character":12}}}]}"#;
@@ -314,9 +420,20 @@ mod tests {
 
     #[test]
     fn responses_are_told_from_requests_and_paths_survive_uris() {
-        assert_eq!(response_id(r#"{"jsonrpc":"2.0","id":12,"result":null}"#), Some(12));
-        assert_eq!(response_id(r#"{"jsonrpc":"2.0","id":3,"method":"window/workDoneProgress/create","params":{}}"#), None);
-        assert_eq!(response_id(r#"{"jsonrpc":"2.0","method":"$/progress"}"#), None);
+        assert_eq!(
+            response_id(r#"{"jsonrpc":"2.0","id":12,"result":null}"#),
+            Some(12)
+        );
+        assert_eq!(
+            response_id(
+                r#"{"jsonrpc":"2.0","id":3,"method":"window/workDoneProgress/create","params":{}}"#
+            ),
+            None
+        );
+        assert_eq!(
+            response_id(r#"{"jsonrpc":"2.0","method":"$/progress"}"#),
+            None
+        );
         let p = Path::new("/Users/x/my repo/a+b.go");
         assert_eq!(from_uri(&uri(p)).as_deref(), Some(p));
         assert_eq!(json_str("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
@@ -327,6 +444,10 @@ mod tests {
         let servers = Servers::detect(Path::new("/nonexistent"));
         let status = servers.status();
         assert_eq!(status.len(), KNOWN.len());
-        assert!(status.iter().all(|s| (s.path.is_some()) == (s.state == State::Found)));
+        assert!(
+            status
+                .iter()
+                .all(|s| (s.path.is_some()) == (s.state == State::Found))
+        );
     }
 }

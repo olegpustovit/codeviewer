@@ -28,7 +28,12 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Programs, Group::Http, Group::Commands, Group::Uncalled];
+    pub const ALL: [Group; 4] = [
+        Group::Programs,
+        Group::Http,
+        Group::Commands,
+        Group::Uncalled,
+    ];
     pub fn title(self) -> &'static str {
         match self {
             Group::Programs => "Programs",
@@ -49,10 +54,34 @@ pub struct Entry {
 }
 
 const HTTP: [&str; 18] = [
-    "http.ResponseWriter", "*http.Request", "ServeHTTP", "NextRequest", "(req,", "(req:", "(req)", "(request,", "(request:", "gin.Context", "echo.Context", "fiber.Ctx",
-    "HttpRequest", "HttpResponse", "axum::", "actix_web", "Request<", "HttpServletRequest",
+    "http.ResponseWriter",
+    "*http.Request",
+    "ServeHTTP",
+    "NextRequest",
+    "(req,",
+    "(req:",
+    "(req)",
+    "(request,",
+    "(request:",
+    "gin.Context",
+    "echo.Context",
+    "fiber.Ctx",
+    "HttpRequest",
+    "HttpResponse",
+    "axum::",
+    "actix_web",
+    "Request<",
+    "HttpServletRequest",
 ];
-const CLI: [&str; 7] = ["cobra.Command", "clap::", "argparse", "ArgMatches", "commander", "yargs", "flag.FlagSet"];
+const CLI: [&str; 7] = [
+    "cobra.Command",
+    "clap::",
+    "argparse",
+    "ArgMatches",
+    "commander",
+    "yargs",
+    "flag.FlagSet",
+];
 
 fn callable(index: &Index, s: u32) -> bool {
     index.syms[s as usize].kind.callable()
@@ -104,7 +133,13 @@ impl Calls {
             }
         }
         let gated = total > 0 && pass as f64 / total as f64 > 0.45;
-        let mut calls = Calls { out: vec![Vec::new(); n], inn: vec![Vec::new(); n], hub: vec![false; n], gated, ..Calls::default() };
+        let mut calls = Calls {
+            out: vec![Vec::new(); n],
+            inn: vec![Vec::new(); n],
+            hub: vec![false; n],
+            gated,
+            ..Calls::default()
+        };
         for (a, b, ok) in raw {
             if gated && !ok {
                 calls.dropped += 1;
@@ -116,7 +151,11 @@ impl Calls {
         }
         let mut fan: Vec<usize> = calls.inn.iter().map(Vec::len).filter(|&l| l > 0).collect();
         fan.sort_unstable();
-        calls.hub_at = fan.get((fan.len() as f64 * 0.995) as usize).copied().unwrap_or(24).max(24);
+        calls.hub_at = fan
+            .get((fan.len() as f64 * 0.995) as usize)
+            .copied()
+            .unwrap_or(24)
+            .max(24);
         for s in 0..n {
             if calls.inn[s].len() >= calls.hub_at {
                 calls.hub[s] = true;
@@ -132,7 +171,17 @@ impl Calls {
         &self.inn[s as usize]
     }
 
-    fn reach(&self, index: &Index, view: &View, s: u32, cap: usize, seen: &mut Vec<u32>, stamp: u32, queue: &mut Vec<u32>, units: &mut Vec<u32>) -> (u32, u32) {
+    fn reach(
+        &self,
+        index: &Index,
+        view: &View,
+        s: u32,
+        cap: usize,
+        seen: &mut [u32],
+        stamp: u32,
+        queue: &mut Vec<u32>,
+        units: &mut Vec<u32>,
+    ) -> (u32, u32) {
         queue.clear();
         units.clear();
         queue.push(s);
@@ -145,10 +194,10 @@ impl Calls {
                 }
                 seen[t as usize] = stamp;
                 queue.push(t);
-                if let Some(u) = view.unit_of(index.syms[t as usize].file) {
-                    if !units.contains(&u) {
-                        units.push(u);
-                    }
+                if let Some(u) = view.unit_of(index.syms[t as usize].file)
+                    && !units.contains(&u)
+                {
+                    units.push(u);
                 }
             }
             i += 1;
@@ -161,7 +210,13 @@ impl Calls {
         let mut groups: HashMap<Group, Vec<u32>> = HashMap::new();
         for (i, o) in index.syms.iter().enumerate() {
             let f = &index.files[o.file as usize];
-            if !o.kind.callable() || o.test || f.test || f.generated || !view.shows(o.file) || self.out[i].is_empty() {
+            if !o.kind.callable()
+                || o.test
+                || f.test
+                || f.generated
+                || !view.shows(o.file)
+                || self.out[i].is_empty()
+            {
                 continue;
             }
             let callers = self.inn[i].len();
@@ -178,11 +233,16 @@ impl Calls {
             };
             groups.entry(group).or_default().push(i as u32);
         }
-        if let Some(other) = groups.get_mut(&Group::Uncalled) {
-            if other.len() > 500 {
-                other.sort_by(|&a, &b| self.out[b as usize].len().cmp(&self.out[a as usize].len()).then(a.cmp(&b)));
-                other.truncate(500);
-            }
+        if let Some(other) = groups.get_mut(&Group::Uncalled)
+            && other.len() > 500
+        {
+            other.sort_by(|&a, &b| {
+                self.out[b as usize]
+                    .len()
+                    .cmp(&self.out[a as usize].len())
+                    .then(a.cmp(&b))
+            });
+            other.truncate(500);
         }
         let mut seen = vec![0u32; index.syms.len()];
         let (mut queue, mut units) = (Vec::new(), Vec::new());
@@ -194,8 +254,15 @@ impl Calls {
                 .iter()
                 .map(|&sym| {
                     stamp += 1;
-                    let (reach, units) = self.reach(index, view, sym, 1500, &mut seen, stamp, &mut queue, &mut units);
-                    Entry { sym, reach, units, score: units as f32 * (2.0 + reach as f32).ln() }
+                    let (reach, units) = self.reach(
+                        index, view, sym, 1500, &mut seen, stamp, &mut queue, &mut units,
+                    );
+                    Entry {
+                        sym,
+                        reach,
+                        units,
+                        score: units as f32 * (2.0 + reach as f32).ln(),
+                    }
                 })
                 .filter(|e| e.reach > 0)
                 .collect();
@@ -240,7 +307,12 @@ impl Calls {
             hubs.push(seen_hubs.len() as u32);
             frontier = next;
         }
-        Levels { root, dist, cols, hubs }
+        Levels {
+            root,
+            dist,
+            cols,
+            hubs,
+        }
     }
 
     /// The entry point nearest above 'pick' (fewest calls; then the better ranked), else the topmost caller found.
@@ -261,14 +333,18 @@ impl Calls {
             let x = queue[i];
             let d = dist[&x];
             i += 1;
-            if x != pick {
-                if let Some(&r) = rank.get(&x) {
-                    if best.is_none_or(|(_, bd, br)| d < bd || (d == bd && (r.0, r.1) < (br.0, br.1))) {
-                        best = Some((x, d, r));
-                    }
-                }
+            if x != pick
+                && let Some(&r) = rank.get(&x)
+                && best.is_none_or(|(_, bd, br)| d < bd || (d == bd && (r.0, r.1) < (br.0, br.1)))
+            {
+                best = Some((x, d, r));
             }
-            let callers: &[u32] = if (x == pick || !self.hub[x as usize]) && !self.hub[pick as usize] { &self.inn[x as usize] } else { &[] };
+            let callers: &[u32] =
+                if (x == pick || !self.hub[x as usize]) && !self.hub[pick as usize] {
+                    &self.inn[x as usize]
+                } else {
+                    &[]
+                };
             if callers.is_empty() {
                 if x != pick && top.is_none_or(|(_, td)| d > td) {
                     top = Some((x, d));
@@ -279,19 +355,31 @@ impl Calls {
                 continue;
             }
             for &c in callers {
-                if !dist.contains_key(&c) {
-                    dist.insert(c, d + 1);
+                if let std::collections::hash_map::Entry::Vacant(e) = dist.entry(c) {
+                    e.insert(d + 1);
                     queue.push(c);
                 }
             }
         }
         if let Some((root, d, r)) = best {
-            return Start { root, distance: d, group: (r.1 >= 6).then_some(r.2) };
+            return Start {
+                root,
+                distance: d,
+                group: (r.1 >= 6).then_some(r.2),
+            };
         }
         if let Some((root, d)) = top {
-            return Start { root, distance: d, group: None };
+            return Start {
+                root,
+                distance: d,
+                group: None,
+            };
         }
-        Start { root: pick, distance: 0, group: None }
+        Start {
+            root: pick,
+            distance: 0,
+            group: None,
+        }
     }
 }
 
@@ -318,11 +406,19 @@ impl Levels {
     }
     /// One call path from the root to 'pick' inside these levels (root first), or empty when it is not reached.
     pub fn chain(&self, calls: &Calls, pick: u32) -> Vec<u32> {
-        let Some(&d) = self.dist.get(&pick) else { return Vec::new() };
+        let Some(&d) = self.dist.get(&pick) else {
+            return Vec::new();
+        };
         let mut chain = vec![pick];
         let mut cur = pick;
         for want in (0..d).rev() {
-            let Some(&p) = calls.callers(cur).iter().find(|&&x| self.dist.get(&x) == Some(&want)) else { break };
+            let Some(&p) = calls
+                .callers(cur)
+                .iter()
+                .find(|&&x| self.dist.get(&x) == Some(&want))
+            else {
+                break;
+            };
             chain.push(p);
             cur = p;
         }
@@ -340,6 +436,9 @@ pub struct Row {
     pub cells: Vec<Vec<u32>>,
 }
 
+/// A chart cell: (column, row).
+pub type Cell = (u32, u32);
+
 #[derive(Clone, Debug, Default)]
 pub struct Chart {
     pub rows: Vec<Row>,
@@ -348,7 +447,7 @@ pub struct Chart {
     pub rest_count: u32,
     pub rest_cells: Vec<u32>,
     /// Calls between cells of adjacent columns: ((row, col), (row, col)) -> count.
-    pub links: Vec<((u32, u32), (u32, u32), u32)>,
+    pub links: Vec<(Cell, Cell, u32)>,
     pub units: u32,
 }
 
@@ -357,21 +456,41 @@ pub fn chart(index: &Index, view: &View, calls: &Calls, levels: &Levels, max_row
     let mut row_of: HashMap<u32, usize> = HashMap::new();
     for (d, col) in levels.cols.iter().enumerate() {
         for &s in col {
-            let Some(u) = view.unit_of(index.syms[s as usize].file) else { continue };
+            let Some(u) = view.unit_of(index.syms[s as usize].file) else {
+                continue;
+            };
             let r = *row_of.entry(u).or_insert_with(|| {
-                rows.push(Row { unit: u, first: d as u32, count: 0, cells: vec![Vec::new(); levels.cols.len()] });
+                rows.push(Row {
+                    unit: u,
+                    first: d as u32,
+                    count: 0,
+                    cells: vec![Vec::new(); levels.cols.len()],
+                });
                 rows.len() - 1
             });
             rows[r].count += 1;
             rows[r].cells[d].push(s);
         }
     }
-    rows.sort_by(|a, b| a.first.cmp(&b.first).then(b.count.cmp(&a.count)).then(a.unit.cmp(&b.unit)));
-    let mut chart = Chart { units: rows.len() as u32, rest_cells: vec![0; levels.cols.len()], ..Chart::default() };
+    rows.sort_by(|a, b| {
+        a.first
+            .cmp(&b.first)
+            .then(b.count.cmp(&a.count))
+            .then(a.unit.cmp(&b.unit))
+    });
+    let mut chart = Chart {
+        units: rows.len() as u32,
+        rest_cells: vec![0; levels.cols.len()],
+        ..Chart::default()
+    };
     if rows.len() > max_rows.max(2) {
         let mut by_count: Vec<(u32, u32)> = rows.iter().map(|r| (r.count, r.unit)).collect();
         by_count.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        let keep: Vec<u32> = by_count.iter().take(max_rows.max(2) - 1).map(|x| x.1).collect();
+        let keep: Vec<u32> = by_count
+            .iter()
+            .take(max_rows.max(2) - 1)
+            .map(|x| x.1)
+            .collect();
         rows.retain(|r| {
             if keep.contains(&r.unit) {
                 return true;
@@ -392,7 +511,7 @@ pub fn chart(index: &Index, view: &View, calls: &Calls, levels: &Levels, max_row
             }
         }
     }
-    let mut links: HashMap<((u32, u32), (u32, u32)), u32> = HashMap::new();
+    let mut links: HashMap<(Cell, Cell), u32> = HashMap::new();
     for (&a, &d) in &levels.dist {
         let Some(&ca) = cell_of.get(&a) else { continue };
         for &t in calls.callees(a) {
@@ -418,16 +537,32 @@ mod tests {
     /// main -> serve -> {handle, log}; handle -> {query, log}; query -> log; tool -> query. 'log' is called from everywhere.
     fn sample() -> (Index, Graph, View, Calls) {
         let mut files = vec![
-            F::new("cmd/main.go", 40).sym("main", SymKind::Fn, 1, 9).call("serve"),
-            F::new("cmd/tool.go", 40).sym("tool", SymKind::Fn, 1, 9).call("query"),
-            F::new("cmd/serve.go", 40).sym("serve", SymKind::Fn, 1, 9).call("handle").call("log"),
-            F::new("cmd/handle.go", 40).sym("handle", SymKind::Fn, 1, 9).call("query").call("log"),
-            F::new("cmd/query.go", 40).sym("query", SymKind::Fn, 1, 9).call("log"),
+            F::new("cmd/main.go", 40)
+                .sym("main", SymKind::Fn, 1, 9)
+                .call("serve"),
+            F::new("cmd/tool.go", 40)
+                .sym("tool", SymKind::Fn, 1, 9)
+                .call("query"),
+            F::new("cmd/serve.go", 40)
+                .sym("serve", SymKind::Fn, 1, 9)
+                .call("handle")
+                .call("log"),
+            F::new("cmd/handle.go", 40)
+                .sym("handle", SymKind::Fn, 1, 9)
+                .call("query")
+                .call("log"),
+            F::new("cmd/query.go", 40)
+                .sym("query", SymKind::Fn, 1, 9)
+                .call("log"),
             F::new("cmd/log.go", 40).sym("log", SymKind::Fn, 1, 9),
         ];
         // enough other callers to make 'log' a shared helper
         for i in 0..30 {
-            files.push(F::new(&format!("cmd/w{i:02}.go"), 12).sym(&format!("worker{i:02}"), SymKind::Fn, 1, 9).call("log"));
+            files.push(
+                F::new(&format!("cmd/w{i:02}.go"), 12)
+                    .sym(&format!("worker{i:02}"), SymKind::Fn, 1, 9)
+                    .call("log"),
+            );
         }
         let index = build(files, &[]);
         let graph = Graph::build(&index);
@@ -449,19 +584,53 @@ mod tests {
         let (index, _, view, calls) = sample();
         let groups = calls.entries(&index, &view);
         assert_eq!(groups[0].0, Group::Programs);
-        assert_eq!(groups[0].1.iter().map(|e| index.syms[e.sym as usize].name.as_str()).collect::<Vec<_>>(), ["main"]);
-        assert_eq!(groups[0].1[0].reach, 3, "serve, handle, query: log is not followed");
+        assert_eq!(
+            groups[0]
+                .1
+                .iter()
+                .map(|e| index.syms[e.sym as usize].name.as_str())
+                .collect::<Vec<_>>(),
+            ["main"]
+        );
+        assert_eq!(
+            groups[0].1[0].reach, 3,
+            "serve, handle, query: log is not followed"
+        );
         assert_eq!(groups[1].0, Group::Uncalled);
         // workers reach only the helper, so they are not entry points at all; tool reaches query
-        assert_eq!(groups[1].1.iter().map(|e| index.syms[e.sym as usize].name.as_str()).collect::<Vec<_>>(), ["tool"]);
+        assert_eq!(
+            groups[1]
+                .1
+                .iter()
+                .map(|e| index.syms[e.sym as usize].name.as_str())
+                .collect::<Vec<_>>(),
+            ["tool"]
+        );
     }
 
     #[test]
     fn levels_are_calls_away_and_helpers_are_counted_per_level() {
         let (index, _, _, calls) = sample();
         let l = calls.levels(sym(&index, "main"), 8);
-        let names: Vec<Vec<&str>> = l.cols.iter().map(|c| c.iter().map(|&s| index.syms[s as usize].name.as_str()).collect()).collect();
-        assert_eq!(names, [vec!["main"], vec!["serve"], vec!["handle"], vec!["query"], vec![]]);
+        let names: Vec<Vec<&str>> = l
+            .cols
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(|&s| index.syms[s as usize].name.as_str())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                vec!["main"],
+                vec!["serve"],
+                vec!["handle"],
+                vec!["query"],
+                vec![]
+            ]
+        );
         assert_eq!(l.hubs, [0, 0, 1, 1, 1]);
         assert_eq!(l.total(), 3);
         assert_eq!(calls.levels(sym(&index, "main"), 2).total(), 2);
@@ -471,7 +640,11 @@ mod tests {
     fn the_chain_is_the_call_path_from_the_start() {
         let (index, _, _, calls) = sample();
         let l = calls.levels(sym(&index, "main"), 8);
-        let chain: Vec<&str> = l.chain(&calls, sym(&index, "query")).iter().map(|&s| index.syms[s as usize].name.as_str()).collect();
+        let chain: Vec<&str> = l
+            .chain(&calls, sym(&index, "query"))
+            .iter()
+            .map(|&s| index.syms[s as usize].name.as_str())
+            .collect();
         assert_eq!(chain, ["main", "serve", "handle", "query"]);
         assert!(l.chain(&calls, sym(&index, "tool")).is_empty());
     }
@@ -482,24 +655,53 @@ mod tests {
         let groups = calls.entries(&index, &view);
         // query is 1 call below tool and 3 below main
         let s = calls.find_start(sym(&index, "query"), &groups);
-        assert_eq!((index.syms[s.root as usize].name.as_str(), s.distance), ("tool", 1));
+        assert_eq!(
+            (index.syms[s.root as usize].name.as_str(), s.distance),
+            ("tool", 1)
+        );
         let s = calls.find_start(sym(&index, "handle"), &groups);
-        assert_eq!((index.syms[s.root as usize].name.as_str(), s.distance), ("main", 2));
+        assert_eq!(
+            (index.syms[s.root as usize].name.as_str(), s.distance),
+            ("main", 2)
+        );
         // an entry itself starts at itself; a helper is not traced upwards
-        assert_eq!(calls.find_start(sym(&index, "main"), &groups).root, sym(&index, "main"));
-        assert_eq!(calls.find_start(sym(&index, "log"), &groups).root, sym(&index, "log"));
+        assert_eq!(
+            calls.find_start(sym(&index, "main"), &groups).root,
+            sym(&index, "main")
+        );
+        assert_eq!(
+            calls.find_start(sym(&index, "log"), &groups).root,
+            sym(&index, "log")
+        );
     }
 
     #[test]
     fn the_import_check_drops_calls_the_caller_cannot_see() {
-        let manifests = [crate::facts::Manifest { dir: String::new(), kind: crate::facts::ManifestKind::Go, name: "m".into() }];
+        let manifests = [crate::facts::Manifest {
+            dir: String::new(),
+            kind: crate::facts::ManifestKind::Go,
+            name: "m".into(),
+        }];
         let mut files = vec![
-            F::new("a/a.go", 20).import("m/b", "").sym("run", SymKind::Fn, 1, 9).call("b.Open").call("Secret"),
-            F::new("b/b.go", 20).package("b").sym("Open", SymKind::Fn, 1, 9),
-            F::new("c/c.go", 20).package("c").sym("Secret", SymKind::Fn, 1, 9),
+            F::new("a/a.go", 20)
+                .import("m/b", "")
+                .sym("run", SymKind::Fn, 1, 9)
+                .call("b.Open")
+                .call("Secret"),
+            F::new("b/b.go", 20)
+                .package("b")
+                .sym("Open", SymKind::Fn, 1, 9),
+            F::new("c/c.go", 20)
+                .package("c")
+                .sym("Secret", SymKind::Fn, 1, 9),
         ];
         for i in 0..4 {
-            files.push(F::new(&format!("u{i}/u.go"), 20).import("m/b", "").sym(&format!("user{i}"), SymKind::Fn, 1, 9).call("b.Open"));
+            files.push(
+                F::new(&format!("u{i}/u.go"), 20)
+                    .import("m/b", "")
+                    .sym(&format!("user{i}"), SymKind::Fn, 1, 9)
+                    .call("b.Open"),
+            );
         }
         let index = build(files, &manifests);
         let graph = Graph::build(&index);
@@ -514,9 +716,16 @@ mod tests {
     fn the_chart_groups_functions_by_district_and_counts_calls_between_cells() {
         let index = build(
             vec![
-                F::new("cmd/main.go", 40).sym("main", SymKind::Fn, 1, 9).call("Serve"),
-                F::new("api/serve.go", 40).sym("Serve", SymKind::Fn, 1, 9).call("LoadAll").call("SaveAll"),
-                F::new("store/store.go", 40).sym("LoadAll", SymKind::Fn, 1, 9).sym("SaveAll", SymKind::Fn, 11, 19),
+                F::new("cmd/main.go", 40)
+                    .sym("main", SymKind::Fn, 1, 9)
+                    .call("Serve"),
+                F::new("api/serve.go", 40)
+                    .sym("Serve", SymKind::Fn, 1, 9)
+                    .call("LoadAll")
+                    .call("SaveAll"),
+                F::new("store/store.go", 40)
+                    .sym("LoadAll", SymKind::Fn, 1, 9)
+                    .sym("SaveAll", SymKind::Fn, 11, 19),
             ],
             &[],
         );
@@ -525,11 +734,18 @@ mod tests {
         let calls = Calls::build(&index, &graph);
         let levels = calls.levels(sym(&index, "main"), 3);
         let c = chart(&index, &view, &calls, &levels, 10);
-        let names: Vec<&str> = c.rows.iter().map(|r| view.nodes[r.unit as usize].name.as_str()).collect();
+        let names: Vec<&str> = c
+            .rows
+            .iter()
+            .map(|r| view.nodes[r.unit as usize].name.as_str())
+            .collect();
         assert_eq!(names, ["cmd", "api", "store"]);
         assert_eq!(c.rows[2].cells[2].len(), 2);
         assert_eq!(c.links, [((0, 0), (1, 1), 1), ((1, 1), (2, 2), 2)]);
         let small = chart(&index, &view, &calls, &levels, 2);
-        assert_eq!((small.rows.len(), small.rest_units, small.rest_count), (1, 2, 2));
+        assert_eq!(
+            (small.rows.len(), small.rest_units, small.rest_count),
+            (1, 2, 2)
+        );
     }
 }

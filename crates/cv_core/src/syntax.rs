@@ -56,7 +56,10 @@ impl Source {
         &self.toks[self.first[i - 1] as usize..self.first[i] as usize]
     }
     pub fn line_start(&self, n: u32) -> u32 {
-        self.starts.get(n.saturating_sub(1) as usize).copied().unwrap_or(0)
+        self.starts
+            .get(n.saturating_sub(1) as usize)
+            .copied()
+            .unwrap_or(0)
     }
     /// The identifier under a byte offset of a line, as (start, end) byte offsets in the text.
     pub fn word_at(&self, n: u32, column_byte: u32) -> Option<(u32, u32)> {
@@ -83,39 +86,282 @@ fn is_ident(b: u8) -> bool {
 }
 
 const RUST: &[&str] = &[
-    "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
-    "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
+    "Self", "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+    "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while",
 ];
 const GO: &[&str] = &[
-    "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "false", "for", "func", "go", "goto", "if", "import", "interface", "iota", "map", "nil", "package", "range", "return", "select", "struct",
-    "switch", "true", "type", "var",
+    "break",
+    "case",
+    "chan",
+    "const",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "false",
+    "for",
+    "func",
+    "go",
+    "goto",
+    "if",
+    "import",
+    "interface",
+    "iota",
+    "map",
+    "nil",
+    "package",
+    "range",
+    "return",
+    "select",
+    "struct",
+    "switch",
+    "true",
+    "type",
+    "var",
 ];
 const C: &[&str] = &[
-    "NULL", "auto", "bool", "break", "case", "catch", "char", "class", "const", "constexpr", "continue", "default", "delete", "do", "double", "else", "enum", "explicit", "extern", "false", "float", "for", "friend", "goto", "if", "inline",
-    "int", "long", "namespace", "new", "noexcept", "nullptr", "operator", "override", "private", "protected", "public", "register", "return", "short", "signed", "sizeof", "static", "struct", "switch", "template", "this", "throw",
-    "true", "try", "typedef", "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "while",
+    "NULL",
+    "auto",
+    "bool",
+    "break",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "constexpr",
+    "continue",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "explicit",
+    "extern",
+    "false",
+    "float",
+    "for",
+    "friend",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "namespace",
+    "new",
+    "noexcept",
+    "nullptr",
+    "operator",
+    "override",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typedef",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "while",
 ];
 const PYTHON: &[&str] = &[
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
-    "or", "pass", "raise", "return", "self", "try", "while", "with", "yield",
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "self", "try",
+    "while", "with", "yield",
 ];
 const JS: &[&str] = &[
-    "abstract", "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "declare", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "from", "function",
-    "if", "implements", "import", "in", "instanceof", "interface", "keyof", "let", "namespace", "new", "null", "of", "private", "protected", "public", "readonly", "return", "static", "super", "switch", "this", "throw", "true",
-    "try", "type", "typeof", "undefined", "var", "void", "while", "yield",
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "declare",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "keyof",
+    "let",
+    "namespace",
+    "new",
+    "null",
+    "of",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "yield",
 ];
 const JAVA: &[&str] = &[
-    "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const", "continue", "default", "do", "double", "else", "enum", "extends", "false", "final", "finally", "float", "for", "if", "implements",
-    "import", "instanceof", "int", "interface", "long", "native", "new", "null", "package", "private", "protected", "public", "record", "return", "short", "static", "super", "switch", "synchronized", "this", "throw", "throws",
-    "transient", "true", "try", "var", "void", "volatile", "while",
+    "abstract",
+    "assert",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extends",
+    "false",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "if",
+    "implements",
+    "import",
+    "instanceof",
+    "int",
+    "interface",
+    "long",
+    "native",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "record",
+    "return",
+    "short",
+    "static",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "true",
+    "try",
+    "var",
+    "void",
+    "volatile",
+    "while",
 ];
 const SWIFT: &[&str] = &[
-    "Self", "actor", "as", "associatedtype", "async", "await", "break", "case", "catch", "class", "continue", "default", "defer", "deinit", "do", "else", "enum", "extension", "fallthrough", "false", "fileprivate", "for", "func", "guard",
-    "if", "import", "in", "init", "inout", "internal", "is", "let", "nil", "open", "operator", "private", "protocol", "public", "repeat", "return", "self", "static", "struct", "subscript", "super", "switch", "throw",
-    "throws", "true", "try", "typealias", "var", "where", "while",
+    "Self",
+    "actor",
+    "as",
+    "associatedtype",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "continue",
+    "default",
+    "defer",
+    "deinit",
+    "do",
+    "else",
+    "enum",
+    "extension",
+    "fallthrough",
+    "false",
+    "fileprivate",
+    "for",
+    "func",
+    "guard",
+    "if",
+    "import",
+    "in",
+    "init",
+    "inout",
+    "internal",
+    "is",
+    "let",
+    "nil",
+    "open",
+    "operator",
+    "private",
+    "protocol",
+    "public",
+    "repeat",
+    "return",
+    "self",
+    "static",
+    "struct",
+    "subscript",
+    "super",
+    "switch",
+    "throw",
+    "throws",
+    "true",
+    "try",
+    "typealias",
+    "var",
+    "where",
+    "while",
 ];
 /// For files without a grammar (shell, YAML, TOML, Makefiles): the words that read as structure in most of them.
-const OTHER: &[&str] = &["case", "do", "done", "elif", "else", "esac", "export", "false", "fi", "for", "function", "if", "in", "local", "null", "return", "then", "true", "while"];
+const OTHER: &[&str] = &[
+    "case", "do", "done", "elif", "else", "esac", "export", "false", "fi", "for", "function", "if",
+    "in", "local", "null", "return", "then", "true", "while",
+];
 
 fn keywords(lang: Lang) -> &'static [&'static str] {
     match lang {
@@ -141,23 +387,38 @@ enum Carry {
 
 /// Lexes a whole file. Markup-like files (Other with no '#' meaning) still get strings and numbers.
 pub fn highlight(lang: Lang, text: String) -> Source {
-    let mut src = Source { starts: Vec::with_capacity(text.len() / 28 + 2), toks: Vec::with_capacity(text.len() / 9), first: Vec::new(), text };
+    let mut src = Source {
+        starts: Vec::with_capacity(text.len() / 28 + 2),
+        toks: Vec::with_capacity(text.len() / 9),
+        first: Vec::new(),
+        text,
+    };
     let bytes = src.text.as_bytes();
     let kws = keywords(lang);
     let hash = lang.hash_comments();
-    let slashes = !matches!(lang, Lang::Python) ;
-    let prose = lang == Lang::Other && { let head = &bytes[..bytes.len().min(400)]; head.first() == Some(&b'#') && head.get(1) == Some(&b' ') };
+    let slashes = !matches!(lang, Lang::Python);
+    let prose = lang == Lang::Other && {
+        let head = &bytes[..bytes.len().min(400)];
+        head.first() == Some(&b'#') && head.get(1) == Some(&b' ')
+    };
     let mut carry = Carry::None;
     let mut pos = 0usize;
     src.first.reserve(src.starts.capacity());
     while pos < bytes.len() {
-        let end = bytes[pos..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |n| pos + n);
+        let end = bytes[pos..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |n| pos + n);
         src.starts.push(pos as u32);
         src.first.push(src.toks.len() as u32);
         let mut i = pos;
         let push = |toks: &mut Vec<Tok>, s: usize, e: usize, class: Class| {
             if e > s {
-                toks.push(Tok { start: s as u32, end: e as u32, class });
+                toks.push(Tok {
+                    start: s as u32,
+                    end: e as u32,
+                    class,
+                });
             }
         };
         if prose {
@@ -172,7 +433,12 @@ pub fn highlight(lang: Lang, text: String) -> Source {
             match carry {
                 Carry::BlockComment => {
                     let close = find(bytes, i, end, b"*/");
-                    push(&mut src.toks, i, close.map_or(end, |c| c + 2), Class::Comment);
+                    push(
+                        &mut src.toks,
+                        i,
+                        close.map_or(end, |c| c + 2),
+                        Class::Comment,
+                    );
                     i = close.map_or(end, |c| c + 2);
                     if close.is_some() {
                         carry = Carry::None;
@@ -180,7 +446,14 @@ pub fn highlight(lang: Lang, text: String) -> Source {
                     continue;
                 }
                 Carry::Str(q, triple) => {
-                    let close = if triple { find(bytes, i, end, &[q, q, q]).map(|c| c + 3) } else { bytes[i..end].iter().position(|b| *b == q).map(|c| i + c + 1) };
+                    let close = if triple {
+                        find(bytes, i, end, &[q, q, q]).map(|c| c + 3)
+                    } else {
+                        bytes[i..end]
+                            .iter()
+                            .position(|b| *b == q)
+                            .map(|c| i + c + 1)
+                    };
                     push(&mut src.toks, i, close.unwrap_or(end), Class::Str);
                     i = close.unwrap_or(end);
                     if close.is_some() {
@@ -202,7 +475,12 @@ pub fn highlight(lang: Lang, text: String) -> Source {
             if slashes && b == b'/' && bytes.get(i + 1) == Some(&b'*') && lang != Lang::Other {
                 carry = Carry::BlockComment;
                 let close = find(bytes, i + 2, end, b"*/");
-                push(&mut src.toks, i, close.map_or(end, |c| c + 2), Class::Comment);
+                push(
+                    &mut src.toks,
+                    i,
+                    close.map_or(end, |c| c + 2),
+                    Class::Comment,
+                );
                 if close.is_some() {
                     carry = Carry::None;
                 }
@@ -212,13 +490,18 @@ pub fn highlight(lang: Lang, text: String) -> Source {
             if b == b'"' || b == b'\'' || b == b'`' {
                 // a Rust lifetime or a char: 'a is not a string
                 if b == b'\'' && lang == Lang::Rust {
-                    let closes = bytes.get(i + 2) == Some(&b'\'') || (bytes.get(i + 1) == Some(&b'\\') && bytes[i + 2..end.min(i + 8)].contains(&b'\''));
+                    let closes = bytes.get(i + 2) == Some(&b'\'')
+                        || (bytes.get(i + 1) == Some(&b'\\')
+                            && bytes[i + 2..end.min(i + 8)].contains(&b'\''));
                     if !closes {
                         i += 1;
                         continue;
                     }
                 }
-                let triple = lang == Lang::Python && b != b'`' && bytes.get(i + 1) == Some(&b) && bytes.get(i + 2) == Some(&b);
+                let triple = lang == Lang::Python
+                    && b != b'`'
+                    && bytes.get(i + 1) == Some(&b)
+                    && bytes.get(i + 2) == Some(&b);
                 let multiline = triple || b == b'`';
                 let mut j = i + if triple { 3 } else { 1 };
                 let mut closed = false;
@@ -227,7 +510,10 @@ pub fn highlight(lang: Lang, text: String) -> Source {
                         j += 2;
                         continue;
                     }
-                    if bytes[j] == b && (!triple || (bytes.get(j + 1) == Some(&b) && bytes.get(j + 2) == Some(&b))) {
+                    if bytes[j] == b
+                        && (!triple
+                            || (bytes.get(j + 1) == Some(&b) && bytes.get(j + 2) == Some(&b)))
+                    {
                         j += if triple { 3 } else { 1 };
                         closed = true;
                         break;
@@ -244,7 +530,9 @@ pub fn highlight(lang: Lang, text: String) -> Source {
             }
             if b.is_ascii_digit() && (i == pos || !is_ident(bytes[i - 1])) {
                 let mut j = i + 1;
-                while j < end && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'.' || bytes[j] == b'_') {
+                while j < end
+                    && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'.' || bytes[j] == b'_')
+                {
                     j += 1;
                 }
                 push(&mut src.toks, i, j, Class::Num);
@@ -259,9 +547,16 @@ pub fn highlight(lang: Lang, text: String) -> Source {
                 let word = &src.text[i..j];
                 let class = if kws.binary_search(&word).is_ok() {
                     Class::Keyword
-                } else if bytes.get(j) == Some(&b'(') || (bytes.get(j) == Some(&b'!') && lang == Lang::Rust && bytes.get(j + 1) != Some(&b'=')) {
+                } else if bytes.get(j) == Some(&b'(')
+                    || (bytes.get(j) == Some(&b'!')
+                        && lang == Lang::Rust
+                        && bytes.get(j + 1) != Some(&b'='))
+                {
                     Class::Func
-                } else if b.is_ascii_uppercase() && lang != Lang::Other && word.bytes().any(|c| c.is_ascii_lowercase()) {
+                } else if b.is_ascii_uppercase()
+                    && lang != Lang::Other
+                    && word.bytes().any(|c| c.is_ascii_lowercase())
+                {
                     Class::Type
                 } else {
                     Class::Plain
@@ -289,7 +584,10 @@ fn find(bytes: &[u8], from: usize, end: usize, pat: &[u8]) -> Option<usize> {
     if from >= end {
         return None;
     }
-    bytes[from..end].windows(pat.len()).position(|w| w == pat).map(|p| from + p)
+    bytes[from..end]
+        .windows(pat.len())
+        .position(|w| w == pat)
+        .map(|p| from + p)
 }
 
 #[cfg(test)]
@@ -298,46 +596,81 @@ mod tests {
 
     fn classes(lang: Lang, text: &str) -> Vec<(String, Class)> {
         let s = highlight(lang, text.to_string());
-        s.toks.iter().map(|t| (s.text[t.start as usize..t.end as usize].to_string(), t.class)).collect()
+        s.toks
+            .iter()
+            .map(|t| {
+                (
+                    s.text[t.start as usize..t.end as usize].to_string(),
+                    t.class,
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn keyword_lists_are_sorted_for_binary_search() {
         for list in [RUST, GO, C, PYTHON, JS, JAVA, SWIFT, OTHER] {
-            assert!(list.windows(2).all(|w| w[0] < w[1]), "{:?}", list.windows(2).find(|w| w[0] >= w[1]));
+            assert!(
+                list.windows(2).all(|w| w[0] < w[1]),
+                "{:?}",
+                list.windows(2).find(|w| w[0] >= w[1])
+            );
         }
     }
 
     #[test]
     fn rust_line_gets_keywords_calls_types_strings_numbers_and_comments() {
-        let got = classes(Lang::Rust, "pub fn open(p: &Path) -> Store { log!(\"x {}\", 42); helper(p) } // done\n");
+        let got = classes(
+            Lang::Rust,
+            "pub fn open(p: &Path) -> Store { log!(\"x {}\", 42); helper(p) } // done\n",
+        );
         let has = |s: &str, c: Class| got.iter().any(|(t, k)| t == s && *k == c);
         assert!(has("pub", Class::Keyword) && has("fn", Class::Keyword));
         assert!(has("open", Class::Func) && has("helper", Class::Func) && has("log", Class::Func));
         assert!(has("Path", Class::Type) && has("Store", Class::Type));
-        assert!(has("\"x {}\"", Class::Str) && has("42", Class::Num) && has("// done", Class::Comment));
+        assert!(
+            has("\"x {}\"", Class::Str) && has("42", Class::Num) && has("// done", Class::Comment)
+        );
         assert!(!got.iter().any(|(t, _)| t == "p"));
     }
 
     #[test]
     fn block_comments_and_long_strings_carry_over_lines() {
-        let s = highlight(Lang::Go, "a := 1 /* one\ntwo */ b := \u{60}raw\nstill\u{60} + c\n".to_string());
+        let s = highlight(
+            Lang::Go,
+            "a := 1 /* one\ntwo */ b := \u{60}raw\nstill\u{60} + c\n".to_string(),
+        );
         assert_eq!(s.lines(), 3);
         assert_eq!(s.toks(1).last().unwrap().class, Class::Comment);
         assert_eq!(s.toks(2)[0].class, Class::Comment);
-        assert_eq!(s.text[s.toks(2)[0].start as usize..s.toks(2)[0].end as usize], *"two */");
+        assert_eq!(
+            s.text[s.toks(2)[0].start as usize..s.toks(2)[0].end as usize],
+            *"two */"
+        );
         assert_eq!(s.toks(2).last().unwrap().class, Class::Str);
         assert_eq!(s.toks(3)[0].class, Class::Str);
         assert_eq!(s.toks(3).len(), 1);
-        let py = highlight(Lang::Python, "def f():\n    \"\"\"Doc\n    more\"\"\"\n    return 1  # why\n".to_string());
+        let py = highlight(
+            Lang::Python,
+            "def f():\n    \"\"\"Doc\n    more\"\"\"\n    return 1  # why\n".to_string(),
+        );
         assert_eq!(py.toks(3)[0].class, Class::Str);
-        assert_eq!(py.toks(4).iter().map(|t| t.class).collect::<Vec<_>>(), [Class::Keyword, Class::Num, Class::Comment]);
+        assert_eq!(
+            py.toks(4).iter().map(|t| t.class).collect::<Vec<_>>(),
+            [Class::Keyword, Class::Num, Class::Comment]
+        );
     }
 
     #[test]
     fn lifetimes_are_not_strings_and_lines_are_addressable() {
-        let s = highlight(Lang::Rust, "fn f<'a>(x: &'a str) -> char { 'x' }\nlet y = 2;".to_string());
-        assert_eq!(s.toks(1).iter().filter(|t| t.class == Class::Str).count(), 1);
+        let s = highlight(
+            Lang::Rust,
+            "fn f<'a>(x: &'a str) -> char { 'x' }\nlet y = 2;".to_string(),
+        );
+        assert_eq!(
+            s.toks(1).iter().filter(|t| t.class == Class::Str).count(),
+            1
+        );
         assert_eq!(s.lines(), 2);
         assert_eq!(s.line(2), "let y = 2;");
         assert_eq!(s.line(3), "");
@@ -349,9 +682,25 @@ mod tests {
 
     #[test]
     fn markdown_headings_stand_out_and_config_gets_comments() {
-        let md = classes(Lang::Other, "# Title\n\nSome text with a 'quote and more.\n## Next\n");
-        assert_eq!(md, [("# Title".to_string(), Class::Keyword), ("## Next".to_string(), Class::Keyword)]);
-        let toml = classes(Lang::Other, "[package]\nname = \"x\" # the name\nedition = 2024\n");
-        assert!(toml.contains(&("\"x\"".to_string(), Class::Str)) && toml.contains(&("# the name".to_string(), Class::Comment)) && toml.contains(&("2024".to_string(), Class::Num)));
+        let md = classes(
+            Lang::Other,
+            "# Title\n\nSome text with a 'quote and more.\n## Next\n",
+        );
+        assert_eq!(
+            md,
+            [
+                ("# Title".to_string(), Class::Keyword),
+                ("## Next".to_string(), Class::Keyword)
+            ]
+        );
+        let toml = classes(
+            Lang::Other,
+            "[package]\nname = \"x\" # the name\nedition = 2024\n",
+        );
+        assert!(
+            toml.contains(&("\"x\"".to_string(), Class::Str))
+                && toml.contains(&("# the name".to_string(), Class::Comment))
+                && toml.contains(&("2024".to_string(), Class::Num))
+        );
     }
 }

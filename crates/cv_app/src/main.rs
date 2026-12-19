@@ -10,8 +10,8 @@ mod source;
 mod tree;
 mod world;
 
-use app::{App, Panel, Region, BOTTOM, TOP};
-use pxui::geom::{Rect, Rgba};
+use app::{App, BOTTOM, Panel, Region, TOP};
+use pxui::geom::Rect;
 use pxui::{Flags, FontData, FrameIn, Node, Paint, Size, ThemeHandle, Ui, UiDesc};
 use pxui_host::{Events, Graphics, Platform, Window};
 use std::cell::RefCell;
@@ -99,6 +99,7 @@ fn theme(dark: bool) -> ThemeHandle {
 
 impl App {
     fn paint(&mut self, region: Region, p: &mut Paint, r: Rect) {
+        self.paints += 1;
         match region {
             Region::Top => chrome::top(self, p, r),
             Region::Bottom => chrome::bottom(self, p, r),
@@ -115,15 +116,25 @@ fn region(ui: &mut Ui, app: &Rc<RefCell<App>>, key: &'static str, r: Rect, which
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
-    let node = ui.node(key, Node::DEFAULT.at(r.x, r.y).w(Size::Px(r.w)).h(Size::Px(r.h)).flags(Flags::CLIP));
-    let app = app.clone();
-    ui.canvas(&node, move |p, rect| {
-        let mut app = app.borrow_mut();
-        match which {
-            Some(region) => app.paint(region, p, rect),
-            None => chrome::ground(&mut app, p, rect),
-        }
-    });
+    // the clip of a node cuts what is inside it, so each region is a clipping box around the node that is drawn on
+    ui.stack(
+        Node::stack()
+            .at(r.x, r.y)
+            .w(Size::Px(r.w))
+            .h(Size::Px(r.h))
+            .flags(Flags::CLIP),
+        |ui| {
+            let node = ui.node(key, Node::DEFAULT.w(Size::Grow).h(Size::Grow));
+            let app = app.clone();
+            ui.canvas(&node, move |p, rect| {
+                let mut app = app.borrow_mut();
+                match which {
+                    Some(region) => app.paint(region, p, rect),
+                    None => chrome::ground(&mut app, p, rect),
+                }
+            });
+        },
+    );
 }
 
 fn build(ui: &mut Ui, app: &Rc<RefCell<App>>, w: f32, h: f32) {
@@ -143,12 +154,36 @@ fn build(ui: &mut Ui, app: &Rc<RefCell<App>>, w: f32, h: f32) {
         region(ui, app, "ground", Rect::new(0.0, 0.0, w, h), None);
         for panel in Panel::ALL {
             if panels[panel as usize] {
-                region(ui, app, panel.name(), rects[panel as usize], Some(Region::Panel(panel)));
+                region(
+                    ui,
+                    app,
+                    panel.name(),
+                    rects[panel as usize],
+                    Some(Region::Panel(panel)),
+                );
             }
         }
-        region(ui, app, "top", Rect::new(0.0, 0.0, w, TOP), Some(Region::Top));
-        region(ui, app, "bottom", Rect::new(0.0, h - BOTTOM, w, BOTTOM), Some(Region::Bottom));
-        region(ui, app, "overlay", Rect::new(0.0, 0.0, w, h), Some(Region::Overlay));
+        region(
+            ui,
+            app,
+            "top",
+            Rect::new(0.0, 0.0, w, TOP),
+            Some(Region::Top),
+        );
+        region(
+            ui,
+            app,
+            "bottom",
+            Rect::new(0.0, h - BOTTOM, w, BOTTOM),
+            Some(Region::Bottom),
+        );
+        region(
+            ui,
+            app,
+            "overlay",
+            Rect::new(0.0, 0.0, w, h),
+            Some(Region::Overlay),
+        );
     });
 }
 
@@ -163,7 +198,15 @@ struct Args {
 }
 
 fn args() -> Args {
-    let mut a = Args { root: PathBuf::from("."), shot: None, script: String::new(), size: (1440, 900), dark: None, cache: true, bench: false };
+    let mut a = Args {
+        root: PathBuf::from("."),
+        shot: None,
+        script: String::new(),
+        size: (1440, 900),
+        dark: None,
+        cache: true,
+        bench: false,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -179,7 +222,9 @@ fn args() -> Args {
             "--no-cache" => a.cache = false,
             "--bench" => a.bench = true,
             "--help" | "-h" => {
-                println!("usage: codeviewer [directory] [--light|--dark] [--no-cache]\n       codeviewer <directory> --shot out.png [--size 1440x900] [--script 'select:name; zoom:12']\n       codeviewer <directory> --bench");
+                println!(
+                    "usage: codeviewer [directory] [--light|--dark] [--no-cache]\n       codeviewer <directory> --shot out.png [--size 1440x900] [--script 'select:name; zoom:12']\n       codeviewer <directory> --bench"
+                );
                 std::process::exit(0);
             }
             other => a.root = PathBuf::from(other),
@@ -206,14 +251,37 @@ fn run() -> Result<(), String> {
     let (job_tx, job_rx) = channel();
     let (msg_tx, msg_rx) = channel();
     let (root, cache) = (args.root.clone(), args.cache);
-    std::thread::Builder::new().name("index".into()).spawn(move || world::worker(root, cache, job_rx, msg_tx, wake)).map_err(|e| e.to_string())?;
+    std::thread::Builder::new()
+        .name("index".into())
+        .spawn(move || world::worker(root, cache, job_rx, msg_tx, wake))
+        .map_err(|e| e.to_string())?;
 
-    let title = format!("{} — codeviewer", args.root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default());
-    let mut window = Window::open_with(&title, args.size.0, args.size.1, true, headless, true).map_err(|e| format!("{e:?}"))?;
+    let title = format!(
+        "{} — codeviewer",
+        args.root
+            .canonicalize()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    );
+    let mut window = Window::open_with(
+        &title,
+        args.size.0,
+        args.size.1,
+        !args.bench,
+        headless,
+        true,
+    )
+    .map_err(|e| format!("{e:?}"))?;
     let fonts = FONTS.map(FontData);
     let mut ui = Ui::new(&UiDesc::DEFAULT.fonts(&fonts)).map_err(err)?;
-    let preferences = if headless { None } else { window.preferences(wake_c).ok() };
-    let system_dark = |p: &Option<pxui_sdl::Preferences>| p.as_ref().map(|p| p.snapshot().appearance == 2);
+    let preferences = if headless {
+        None
+    } else {
+        window.preferences(wake_c).ok()
+    };
+    let system_dark =
+        |p: &Option<pxui_sdl::Preferences>| p.as_ref().map(|p| p.snapshot().appearance == 2);
     let mut dark = args.dark.or(system_dark(&preferences)).unwrap_or(false);
     ui.set_theme(&theme(dark)).map_err(err)?;
     let mut graphics = Graphics::open(&mut window, &mut ui).map_err(err)?;
@@ -222,7 +290,6 @@ fn run() -> Result<(), String> {
     let mut events: Vec<input::Event> = Vec::new();
     let app = Rc::new(RefCell::new(App::new(job_tx, dark)));
     let mut script = script::Script::new(&args.script, args.shot.clone(), args.bench);
-    let mut frames = 0u64;
 
     loop {
         events.clear();
@@ -230,13 +297,12 @@ fn run() -> Result<(), String> {
             break;
         }
         // the system appearance, unless one was forced
-        if args.dark.is_none() {
-            if let Some(now_dark) = system_dark(&preferences) {
-                if now_dark != dark {
-                    dark = now_dark;
-                    ui.set_theme(&theme(dark)).map_err(err)?;
-                }
-            }
+        if args.dark.is_none()
+            && let Some(now_dark) = system_dark(&preferences)
+            && now_dark != dark
+        {
+            dark = now_dark;
+            ui.set_theme(&theme(dark)).map_err(err)?;
         }
         let (w, h) = window.size();
         let time = window.time();
@@ -248,6 +314,7 @@ fn run() -> Result<(), String> {
                     a.opened_ms = started.elapsed().as_secs_f64() * 1e3;
                 }
                 a.receive(msg);
+                a.dirty = true;
             }
             a.now = time;
             a.events(&events);
@@ -262,15 +329,25 @@ fn run() -> Result<(), String> {
             ui.set_theme(&theme(dark)).map_err(err)?;
             app.borrow_mut().pal = cv_core::color::Palette::of(dark);
         }
+        if std::mem::take(&mut app.borrow_mut().dirty) {
+            ui.request_frame();
+        }
         let wire = encoded.encode(&events);
-        let input = FrameIn::new(w as f32, h as f32).scale(window.scale() as f32).time(time).events(wire);
+        let input = FrameIn::new(w as f32, h as f32)
+            .scale(window.scale() as f32)
+            .time(time)
+            .events(wire);
         let before = allocations();
         let t0 = Instant::now();
-        ui.frame(&input, &mut |ui: &mut Ui| build(ui, &app, w as f32, h as f32)).map_err(err)?;
+        ui.frame(&input, &mut |ui: &mut Ui| {
+            build(ui, &app, w as f32, h as f32)
+        })
+        .map_err(err)?;
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
         let frame_allocs = allocations() - before;
-        platform.apply(&mut window, &ui).map_err(|e| format!("{e:?}"))?;
-        frames += 1;
+        platform
+            .apply(&mut window, &ui)
+            .map_err(|e| format!("{e:?}"))?;
         {
             let mut a = app.borrow_mut();
             a.frame_ms = build_ms as f32;
@@ -284,9 +361,27 @@ fn run() -> Result<(), String> {
             }
         }
         if headless {
-            let t1 = Instant::now();
-            let done = script.after_frame(&mut app.borrow_mut(), &mut graphics, &mut window, &ui, build_ms, frame_allocs)?;
-            let _ = t1;
+            // a benchmark presents every frame, as the real window does: canvas output nobody presents is dropped early
+            let mut draw_ms = 0.0;
+            if args.bench {
+                let t1 = Instant::now();
+                let before = allocations();
+                graphics.draw(&mut window, &ui, None).map_err(err)?;
+                // the time spent waiting for the display's next drawable is not work: leave it out
+                draw_ms = (t1.elapsed().as_secs_f64() - graphics.acquire_wall().as_secs_f64())
+                    .max(0.0)
+                    * 1e3;
+                app.borrow_mut().draw_allocs = allocations() - before;
+            }
+            app.borrow_mut().draw_ms = draw_ms as f32;
+            let done = script.after_frame(
+                &mut app.borrow_mut(),
+                &mut graphics,
+                &mut window,
+                &ui,
+                build_ms,
+                frame_allocs,
+            )?;
             if done {
                 break;
             }
@@ -297,9 +392,7 @@ fn run() -> Result<(), String> {
             continue;
         }
         graphics.draw(&mut window, &ui, None).map_err(err)?;
-        let _ = Rgba::rgb(0, 0, 0);
         window.wait(ui.repaint_at());
     }
-    let _ = frames;
     Ok(())
 }

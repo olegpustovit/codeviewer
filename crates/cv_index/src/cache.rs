@@ -13,11 +13,21 @@ pub fn data_dir(kind: &str) -> PathBuf {
     }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     if cfg!(target_os = "macos") {
-        home.join(if kind == "cache" { "Library/Caches/codeviewer" } else { "Library/Application Support/codeviewer" })
+        home.join(if kind == "cache" {
+            "Library/Caches/codeviewer"
+        } else {
+            "Library/Application Support/codeviewer"
+        })
     } else if kind == "cache" {
-        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cache")).join("codeviewer")
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".cache"))
+            .join("codeviewer")
     } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("codeviewer")
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("codeviewer")
     }
 }
 
@@ -28,7 +38,14 @@ pub fn repo_key(root: &Path) -> String {
     for b in full.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    let name: String = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+    let name: String = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
     format!("{name}-{h:016x}")
 }
 
@@ -84,7 +101,17 @@ impl<'a> R<'a> {
 }
 
 pub fn encode(facts: &[FileFacts]) -> Vec<u8> {
-    let mut w = W(Vec::with_capacity(facts.iter().map(|f| 200 + f.shapes.len() * 2 + f.syms.len() * 120 + f.refs.len() * 17 + f.names.len() * 14).sum()));
+    let mut w = W(Vec::with_capacity(
+        facts
+            .iter()
+            .map(|f| {
+                200 + f.shapes.len() * 2
+                    + f.syms.len() * 120
+                    + f.refs.len() * 17
+                    + f.names.len() * 14
+            })
+            .sum(),
+    ));
     w.0.extend_from_slice(MAGIC);
     w.u32(facts.len() as u32);
     for f in facts {
@@ -149,7 +176,16 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<FileFacts>> {
         let flags = r.u8()?;
         let package = r.str()?;
         let shapes = r.count(2)?;
-        let shapes: Vec<Shape> = r.take(shapes * 2)?.chunks_exact(2).map(|c| Shape { indent: c[0], len: c[1] }).collect();
+        let shapes: Vec<Shape> = r
+            .take(shapes * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| Shape {
+                indent: c[0],
+                len: c[1],
+            })
+            .collect();
         let count = r.count(26)?;
         let mut syms = Vec::with_capacity(count);
         for _ in 0..count {
@@ -159,7 +195,18 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<FileFacts>> {
             let (sig, doc) = (r.str()?, r.str()?);
             let flags = r.u8()?;
             let cx = r.u32()? as u16;
-            syms.push(RawSym { name, kind, a, b, parent, sig, doc, public: flags & 1 != 0, test: flags & 2 != 0, cx });
+            syms.push(RawSym {
+                name,
+                kind,
+                a,
+                b,
+                parent,
+                sig,
+                doc,
+                public: flags & 1 != 0,
+                test: flags & 2 != 0,
+                cx,
+            });
         }
         let count = r.count(4)?;
         let mut names = Vec::with_capacity(count);
@@ -173,20 +220,49 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<FileFacts>> {
             let call = r.u8()? != 0;
             let count = r.u32()?;
             let in_range = |i: u32| i == u32::MAX || (i as usize) < names.len();
-            if !in_range(name) || !in_range(qual) || (sym != u32::MAX && sym as usize >= syms.len()) {
+            if !in_range(name) || !in_range(qual) || (sym != u32::MAX && sym as usize >= syms.len())
+            {
                 return None;
             }
-            refs.push(RawRef { sym, name, qual, call, count });
+            refs.push(RawRef {
+                sym,
+                name,
+                qual,
+                call,
+                count,
+            });
         }
         let count = r.count(8)?;
         let mut imports = Vec::with_capacity(count);
         for _ in 0..count {
-            imports.push(RawImport { path: r.str()?, names: r.str()? });
+            imports.push(RawImport {
+                path: r.str()?,
+                names: r.str()?,
+            });
         }
-        if shapes.is_empty() || syms.iter().any(|s: &RawSym| s.parent != u32::MAX && s.parent as usize >= syms.len()) {
+        if shapes.is_empty()
+            || syms
+                .iter()
+                .any(|s: &RawSym| s.parent != u32::MAX && s.parent as usize >= syms.len())
+        {
             return None;
         }
-        out.push(FileFacts { path, size, mtime, lang, lines, test: flags & 1 != 0, generated: flags & 2 != 0, outlined: flags & 4 != 0, package, shapes, syms, names, refs, imports });
+        out.push(FileFacts {
+            path,
+            size,
+            mtime,
+            lang,
+            lines,
+            test: flags & 1 != 0,
+            generated: flags & 2 != 0,
+            outlined: flags & 4 != 0,
+            package,
+            shapes,
+            syms,
+            names,
+            refs,
+            imports,
+        });
     }
     r.0.is_empty().then_some(out)
 }
@@ -212,7 +288,13 @@ mod tests {
     fn sample() -> Vec<FileFacts> {
         let mut parser = tree_sitter::Parser::new();
         vec![
-            crate::extract::extract(&mut parser, "a/b.go", "package b\n\nimport \"fmt\"\n\n// Hello greets.\nfunc Hello() { fmt.Println(\"hi\") }\n", 60, 7),
+            crate::extract::extract(
+                &mut parser,
+                "a/b.go",
+                "package b\n\nimport \"fmt\"\n\n// Hello greets.\nfunc Hello() { fmt.Println(\"hi\") }\n",
+                60,
+                7,
+            ),
             FileFacts::plain("README.md", "# hi\n"),
         ]
     }
@@ -220,7 +302,9 @@ mod tests {
     #[test]
     fn facts_survive_a_round_trip() {
         let facts = sample();
-        assert!(!facts[0].syms.is_empty() && !facts[0].refs.is_empty() && !facts[0].imports.is_empty());
+        assert!(
+            !facts[0].syms.is_empty() && !facts[0].refs.is_empty() && !facts[0].imports.is_empty()
+        );
         assert_eq!(decode(&encode(&facts)).unwrap(), facts);
     }
 

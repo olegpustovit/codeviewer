@@ -59,7 +59,12 @@ impl VNode {
         matches!(self.node, Node::Dir(_))
     }
     pub fn rect(&self) -> Rect {
-        Rect { x: self.x, y: self.y, w: self.w, h: self.h }
+        Rect {
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            h: self.h,
+        }
     }
 }
 
@@ -134,13 +139,23 @@ fn skyline(order: &[usize], items: &[Item], gap: f64, width: f64) -> (Vec<(f64, 
 }
 
 /// Packs 'items' (optionally in bands, top to bottom) near 'aspect'; writes x, y and returns the bounding size.
-fn pack(items: &mut [Item], bands: Option<Vec<Vec<usize>>>, gap: f64, aspect: f64, aspect_weight: f64) -> (f64, f64) {
+fn pack(
+    items: &mut [Item],
+    bands: Option<Vec<Vec<usize>>>,
+    gap: f64,
+    aspect: f64,
+    aspect_weight: f64,
+) -> (f64, f64) {
     if items.len() == 1 {
         (items[0].x, items[0].y) = (0.0, 0.0);
         return (items[0].w, items[0].h);
     }
     let by_size = |items: &[Item], a: &usize, b: &usize| {
-        items[*b].h.total_cmp(&items[*a].h).then(items[*b].w.total_cmp(&items[*a].w)).then(items[*a].name_key.cmp(&items[*b].name_key))
+        items[*b]
+            .h
+            .total_cmp(&items[*a].h)
+            .then(items[*b].w.total_cmp(&items[*a].w))
+            .then(items[*a].name_key.cmp(&items[*b].name_key))
     };
     let bands = bands.unwrap_or_else(|| {
         let mut all: Vec<usize> = (0..items.len()).collect();
@@ -153,8 +168,11 @@ fn pack(items: &mut [Item], bands: Option<Vec<Vec<usize>>>, gap: f64, aspect: f6
         max_w = max_w.max(it.w);
     }
     let band_gap = if bands.len() > 1 { gap * 1.6 } else { 0.0 };
-    let mut best: Option<(f64, Vec<(usize, f64, f64)>, f64, f64)> = None;
-    for f in [0.6, 0.72, 0.85, 0.95, 1.05, 1.18, 1.32, 1.5, 1.75, 2.1, 2.6, 3.2, 4.0] {
+    type Rows = Vec<(usize, f64, f64)>;
+    let mut best: Option<(f64, Rows, f64, f64)> = None;
+    for f in [
+        0.6, 0.72, 0.85, 0.95, 1.05, 1.18, 1.32, 1.5, 1.75, 2.1, 2.6, 3.2, 4.0,
+    ] {
         let width = max_w.max((area * aspect).sqrt() * f);
         let (mut y, mut w) = (0.0f64, 0.0f64);
         let mut placed = Vec::with_capacity(items.len());
@@ -181,11 +199,17 @@ fn pack(items: &mut [Item], bands: Option<Vec<Vec<usize>>>, gap: f64, aspect: f6
 
 impl View {
     pub fn build(index: &Index, graph: &Graph) -> View {
-        let mut view = View { of_dir: vec![NONE; index.dirs.len()], of_file: vec![NONE; index.files.len()], ..View::default() };
+        let mut view = View {
+            of_dir: vec![NONE; index.dirs.len()],
+            of_file: vec![NONE; index.files.len()],
+            ..View::default()
+        };
         if index.dirs.is_empty() {
             return view;
         }
-        let root = view.build_dir(index, graph, 0, NONE, 0).expect("the root directory is always built");
+        let root = view
+            .build_dir(index, graph, 0, NONE, 0)
+            .expect("the root directory is always built");
         debug_assert_eq!(root, 0);
         view.place(0, 0.0, 0.0, 200.0, 560.0);
         view
@@ -227,13 +251,27 @@ impl View {
         Some(id)
     }
 
-    fn build_dir(&mut self, index: &Index, graph: &Graph, dir: u32, parent: u32, depth: u16) -> Option<u32> {
+    fn build_dir(
+        &mut self,
+        index: &Index,
+        graph: &Graph,
+        dir: u32,
+        parent: u32,
+        depth: u16,
+    ) -> Option<u32> {
         // a chain of directories with nothing but one subdirectory reads as one district: a/b/c
         let mut cur = dir;
-        let mut name = if dir == 0 { index.name.clone() } else { index.dirs[dir as usize].name.clone() };
+        let mut name = if dir == 0 {
+            index.name.clone()
+        } else {
+            index.dirs[dir as usize].name.clone()
+        };
         let mut chain = vec![dir];
         let mut pkg = !index.dirs[dir as usize].pkg.is_empty();
-        while dir != 0 && index.dirs[cur as usize].files.is_empty() && index.dirs[cur as usize].dirs.len() == 1 {
+        while dir != 0
+            && index.dirs[cur as usize].files.is_empty()
+            && index.dirs[cur as usize].dirs.len() == 1
+        {
             cur = index.dirs[cur as usize].dirs[0];
             name.push('/');
             name.push_str(&index.dirs[cur as usize].name);
@@ -277,7 +315,8 @@ impl View {
         if children.is_empty() && dir != 0 {
             // nothing visible below: forget the node (it is the last one pushed, with no descendants kept)
             self.nodes.truncate(id as usize);
-            self.flat.truncate(self.nodes.last().map_or(0, |n| n.f1.max(n.f0)) as usize);
+            self.flat
+                .truncate(self.nodes.last().map_or(0, |n| n.f1.max(n.f0)) as usize);
             return None;
         }
         for &c in &chain {
@@ -293,14 +332,38 @@ impl View {
         let f1 = self.flat.len() as u32;
         let gap = (0.02 * area.sqrt()).max(24.0);
         let mut order: Vec<usize> = (0..children.len()).collect();
-        order.sort_by(|&a, &b| self.nodes[children[a] as usize].name.cmp(&self.nodes[children[b] as usize].name));
+        order.sort_by(|&a, &b| {
+            self.nodes[children[a] as usize]
+                .name
+                .cmp(&self.nodes[children[b] as usize].name)
+        });
         let mut key = vec![0usize; children.len()];
         for (rank, &i) in order.iter().enumerate() {
             key[i] = rank;
         }
-        let mut items: Vec<Item> = children.iter().enumerate().map(|(i, &c)| Item { w: self.nodes[c as usize].w, h: self.nodes[c as usize].h, x: 0.0, y: 0.0, name_key: key[i] }).collect();
+        let mut items: Vec<Item> = children
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| Item {
+                w: self.nodes[c as usize].w,
+                h: self.nodes[c as usize].h,
+                x: 0.0,
+                y: 0.0,
+                name_key: key[i],
+            })
+            .collect();
         let bands = self.strata(index, graph, &children, &items);
-        let (w, h) = if items.is_empty() { (COL, LH * 4.0) } else { pack(&mut items, bands, gap, if depth == 0 { 1.6 } else { 1.3 }, if depth == 0 { 1.4 } else { 0.45 }) };
+        let (w, h) = if items.is_empty() {
+            (COL, LH * 4.0)
+        } else {
+            pack(
+                &mut items,
+                bands,
+                gap,
+                if depth == 0 { 1.6 } else { 1.3 },
+                if depth == 0 { 1.4 } else { 0.45 },
+            )
+        };
         let pad = (0.012 * w).max(20.0);
         let head = (0.05 * w.max(h * 0.7)).max(60.0);
         for (i, &c) in children.iter().enumerate() {
@@ -315,8 +378,19 @@ impl View {
     }
 
     /// Sibling districts in bands: mostly-users on top, mixed in the middle, mostly-used at the bottom, loose files last.
-    fn strata(&self, index: &Index, graph: &Graph, children: &[u32], items: &[Item]) -> Option<Vec<Vec<usize>>> {
-        if children.iter().filter(|&&c| self.nodes[c as usize].is_dir()).count() < 3 {
+    fn strata(
+        &self,
+        index: &Index,
+        graph: &Graph,
+        children: &[u32],
+        items: &[Item],
+    ) -> Option<Vec<Vec<usize>>> {
+        if children
+            .iter()
+            .filter(|&&c| self.nodes[c as usize].is_dir())
+            .count()
+            < 3
+        {
             return None;
         }
         let mut child_of = vec![usize::MAX; index.files.len()];
@@ -334,7 +408,12 @@ impl View {
             if i == usize::MAX {
                 continue;
             }
-            for (&t, &w) in graph.file_out.of(f as u32).iter().zip(graph.file_out.weights(f as u32)) {
+            for (&t, &w) in graph
+                .file_out
+                .of(f as u32)
+                .iter()
+                .zip(graph.file_out.weights(f as u32))
+            {
                 let j = child_of[t as usize];
                 if j != usize::MAX && j != i {
                     out[i] += w as f64;
@@ -349,8 +428,20 @@ impl View {
         let mut bands: [Vec<usize>; 4] = Default::default();
         for (i, &c) in children.iter().enumerate() {
             let total = inn[i] + out[i];
-            let strat = if total > 0.0 { (inn[i] - out[i]) / (total + 1.0) } else { 2.0 };
-            let band = if !self.nodes[c as usize].is_dir() || total == 0.0 { 3 } else if strat < -0.25 { 0 } else if strat > 0.25 { 2 } else { 1 };
+            let strat = if total > 0.0 {
+                (inn[i] - out[i]) / (total + 1.0)
+            } else {
+                2.0
+            };
+            let band = if !self.nodes[c as usize].is_dir() || total == 0.0 {
+                3
+            } else if strat < -0.25 {
+                0
+            } else if strat > 0.25 {
+                2
+            } else {
+                1
+            };
             bands[band].push(i);
         }
         let mut used: Vec<Vec<usize>> = bands.into_iter().filter(|b| !b.is_empty()).collect();
@@ -359,7 +450,13 @@ impl View {
         }
         let mut all = Vec::with_capacity(children.len());
         for b in &mut used {
-            b.sort_by(|&a, &c| items[c].h.total_cmp(&items[a].h).then(items[c].w.total_cmp(&items[a].w)).then(items[a].name_key.cmp(&items[c].name_key)));
+            b.sort_by(|&a, &c| {
+                items[c]
+                    .h
+                    .total_cmp(&items[a].h)
+                    .then(items[c].w.total_cmp(&items[a].w))
+                    .then(items[a].name_key.cmp(&items[c].name_key))
+            });
             all.extend_from_slice(b);
         }
         // one skyline over the banded order keeps the bands' vertical order without wasting a full row per band
@@ -376,7 +473,11 @@ impl View {
             (n.children.clone(), n.depth, n.lines.max(1) as f64)
         };
         let mut by_name = children.clone();
-        by_name.sort_by(|&a, &b| self.nodes[a as usize].name.cmp(&self.nodes[b as usize].name));
+        by_name.sort_by(|&a, &b| {
+            self.nodes[a as usize]
+                .name
+                .cmp(&self.nodes[b as usize].name)
+        });
         let span = h1 - h0;
         let mut t = h0;
         let mut ranges = Vec::with_capacity(children.len());
@@ -402,17 +503,25 @@ impl View {
         self.of_file[file as usize] != NONE
     }
     pub fn file(&self, file: u32) -> Option<&VNode> {
-        self.of_file.get(file as usize).filter(|&&v| v != NONE).map(|&v| &self.nodes[v as usize])
+        self.of_file
+            .get(file as usize)
+            .filter(|&&v| v != NONE)
+            .map(|&v| &self.nodes[v as usize])
     }
     pub fn dir(&self, dir: u32) -> Option<&VNode> {
-        self.of_dir.get(dir as usize).filter(|&&v| v != NONE).map(|&v| &self.nodes[v as usize])
+        self.of_dir
+            .get(dir as usize)
+            .filter(|&&v| v != NONE)
+            .map(|&v| &self.nodes[v as usize])
     }
     /// The view node a model node is drawn in (a symbol's file).
     pub fn vnode_of(&self, index: &Index, node: Node) -> Option<u32> {
         let v = match node {
             Node::Dir(d) => *self.of_dir.get(d as usize)?,
             Node::File(f) => *self.of_file.get(f as usize)?,
-            Node::Sym(s) => *self.of_file.get(index.syms.get(s as usize)?.file as usize)?,
+            Node::Sym(s) => *self
+                .of_file
+                .get(index.syms.get(s as usize)?.file as usize)?,
         };
         (v != NONE).then_some(v)
     }
@@ -430,7 +539,12 @@ impl View {
     pub fn root_box(&self) -> Rect {
         let r = self.root();
         let (top, pad) = (r.head * 0.86, r.pad * 0.5);
-        Rect { x: r.x + pad, y: r.y + top, w: r.w - pad * 2.0, h: r.h - top }
+        Rect {
+            x: r.x + pad,
+            y: r.y + top,
+            w: r.w - pad * 2.0,
+            h: r.h - top,
+        }
     }
     /// World position of a line (1-based) of a file node: the top-left of its text cell.
     pub fn line_pos(&self, v: &VNode, line: u32) -> (f64, f64) {
@@ -446,7 +560,12 @@ impl View {
         while i < end {
             let (c, r) = (i / rows, i % rows);
             let count = (end - i).min(rows - r);
-            each(Rect { x: v.x + PADX + c as f64 * COL, y: v.y + HEAD + r as f64 * LH, w: COL - 22.0, h: count as f64 * LH });
+            each(Rect {
+                x: v.x + PADX + c as f64 * COL,
+                y: v.y + HEAD + r as f64 * LH,
+                w: COL - 22.0,
+                h: count as f64 * LH,
+            });
             i += count;
         }
     }
@@ -460,9 +579,24 @@ impl View {
                 let mut first = None;
                 self.segments(v, o.a, o.b, |r| {
                     first.get_or_insert(r);
-                    (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.x + r.w), y1.max(r.y + r.h));
+                    (x0, y0, x1, y1) = (
+                        x0.min(r.x),
+                        y0.min(r.y),
+                        x1.max(r.x + r.w),
+                        y1.max(r.y + r.h),
+                    );
                 });
-                first.map(|f| (Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, f))
+                first.map(|f| {
+                    (
+                        Rect {
+                            x: x0,
+                            y: y0,
+                            w: x1 - x0,
+                            h: y1 - y0,
+                        },
+                        f,
+                    )
+                })
             }
             _ => Some((v.rect(), v.rect())),
         }
@@ -474,7 +608,11 @@ impl View {
         while let Node::Sym(s) = cur {
             out.push(cur);
             let o = &index.syms[s as usize];
-            cur = if o.parent == NONE { Node::File(o.file) } else { Node::Sym(o.parent) };
+            cur = if o.parent == NONE {
+                Node::File(o.file)
+            } else {
+                Node::Sym(o.parent)
+            };
         }
         let mut v = self.vnode_of(index, cur).unwrap_or(NONE);
         while v != NONE {
@@ -513,7 +651,13 @@ impl View {
             }
             x = n.parent;
         }
-        Some(if best != NONE && self.nodes[best as usize].parent != NONE { best } else { start })
+        Some(
+            if best != NONE && self.nodes[best as usize].parent != NONE {
+                best
+            } else {
+                start
+            },
+        )
     }
     /// What lies under a world point: the deepest node at least 'min_px' big on screen at zoom 'z', and the line under it.
     pub fn hit(&self, index: &Index, wx: f64, wy: f64, z: f64) -> Option<(Node, u32)> {
@@ -526,28 +670,39 @@ impl View {
             if !n.is_dir() {
                 break;
             }
-            let next = n.children.iter().copied().find(|&c| self.nodes[c as usize].rect().contains(wx, wy));
+            let next = n
+                .children
+                .iter()
+                .copied()
+                .find(|&c| self.nodes[c as usize].rect().contains(wx, wy));
             match next {
-                Some(c) if self.nodes[c as usize].w.max(self.nodes[c as usize].h) * z >= 7.0 => v = c,
+                Some(c) if self.nodes[c as usize].w.max(self.nodes[c as usize].h) * z >= 7.0 => {
+                    v = c
+                }
                 _ => break,
             }
         }
         let n = &self.nodes[v as usize];
-        if let Node::File(f) = n.node {
-            if LH * z >= 1.1 && wy > n.y + HEAD {
-                let col = ((wx - n.x - PADX) / COL).floor();
-                let row = ((wy - n.y - HEAD) / LH).floor();
-                if col >= 0.0 && (col as u32) < n.k && row >= 0.0 && (row as u32) < n.rows {
-                    let line = col as u32 * n.rows + row as u32 + 1;
-                    if line as u64 <= n.lines {
-                        let mut s = index.sym_at_line(f, line);
-                        // a symbol too small to see gives way to the one around it
-                        while let Some(x) = s {
-                            let o = &index.syms[x as usize];
-                            if o.lines() as f64 * LH * z < 5.0 && o.parent != NONE { s = Some(o.parent) } else { break }
+        if let Node::File(f) = n.node
+            && LH * z >= 1.1
+            && wy > n.y + HEAD
+        {
+            let col = ((wx - n.x - PADX) / COL).floor();
+            let row = ((wy - n.y - HEAD) / LH).floor();
+            if col >= 0.0 && (col as u32) < n.k && row >= 0.0 && (row as u32) < n.rows {
+                let line = col as u32 * n.rows + row as u32 + 1;
+                if line as u64 <= n.lines {
+                    let mut s = index.sym_at_line(f, line);
+                    // a symbol too small to see gives way to the one around it
+                    while let Some(x) = s {
+                        let o = &index.syms[x as usize];
+                        if o.lines() as f64 * LH * z < 5.0 && o.parent != NONE {
+                            s = Some(o.parent)
+                        } else {
+                            break;
                         }
-                        return Some((s.map_or(n.node, Node::Sym), line));
                     }
+                    return Some((s.map_or(n.node, Node::Sym), line));
                 }
             }
         }
@@ -564,7 +719,12 @@ mod tests {
         let mut files = Vec::new();
         for d in ["cmd/app", "internal/api", "internal/store", "pkg/util"] {
             for (i, n) in [120u32, 400, 60, 900].iter().enumerate() {
-                files.push(F::new(&format!("{d}/f{i}.go"), *n).sym(&format!("{}{i}", d.replace('/', "_")), SymKind::Fn, 3, 40));
+                files.push(F::new(&format!("{d}/f{i}.go"), *n).sym(
+                    &format!("{}{i}", d.replace('/', "_")),
+                    SymKind::Fn,
+                    3,
+                    40,
+                ));
             }
         }
         files.push(F::new("README.md", 80));
@@ -575,7 +735,10 @@ mod tests {
     }
 
     fn overlap(a: &VNode, b: &VNode) -> bool {
-        a.x < b.x + b.w - 1e-6 && b.x < a.x + a.w - 1e-6 && a.y < b.y + b.h - 1e-6 && b.y < a.y + a.h - 1e-6
+        a.x < b.x + b.w - 1e-6
+            && b.x < a.x + a.w - 1e-6
+            && a.y < b.y + b.h - 1e-6
+            && b.y < a.y + a.h - 1e-6
     }
 
     #[test]
@@ -584,9 +747,22 @@ mod tests {
         for n in &view.nodes {
             for (i, &a) in n.children.iter().enumerate() {
                 let na = &view.nodes[a as usize];
-                assert!(na.x >= n.x && na.y >= n.y + n.head && na.x + na.w <= n.x + n.w + 1e-6 && na.y + na.h <= n.y + n.h + 1e-6, "{} inside {}", na.name, n.name);
+                assert!(
+                    na.x >= n.x
+                        && na.y >= n.y + n.head
+                        && na.x + na.w <= n.x + n.w + 1e-6
+                        && na.y + na.h <= n.y + n.h + 1e-6,
+                    "{} inside {}",
+                    na.name,
+                    n.name
+                );
                 for &b in &n.children[i + 1..] {
-                    assert!(!overlap(na, &view.nodes[b as usize]), "{} overlaps {}", na.name, view.nodes[b as usize].name);
+                    assert!(
+                        !overlap(na, &view.nodes[b as usize]),
+                        "{} overlaps {}",
+                        na.name,
+                        view.nodes[b as usize].name
+                    );
                 }
             }
         }
@@ -598,10 +774,18 @@ mod tests {
         for (f, file) in index.files.iter().enumerate() {
             let v = view.file(f as u32).unwrap();
             assert!(v.k * v.rows >= file.lines, "{}", file.path);
-            assert!((v.k * v.rows) < file.lines + v.k.max(1) + v.rows, "{} is not padded by more than a column", file.path);
+            assert!(
+                (v.k * v.rows) < file.lines + v.k.max(1) + v.rows,
+                "{} is not padded by more than a column",
+                file.path
+            );
         }
-        let small = view.file(index.file_by_path("cmd/app/f2.go").unwrap()).unwrap();
-        let large = view.file(index.file_by_path("cmd/app/f3.go").unwrap()).unwrap();
+        let small = view
+            .file(index.file_by_path("cmd/app/f2.go").unwrap())
+            .unwrap();
+        let large = view
+            .file(index.file_by_path("cmd/app/f3.go").unwrap())
+            .unwrap();
         assert!(large.w * large.h > small.w * small.h * 5.0);
     }
 
@@ -610,18 +794,42 @@ mod tests {
         let (_, _, a) = repo();
         let (_, _, b) = repo();
         for (x, y) in a.nodes.iter().zip(&b.nodes) {
-            assert_eq!((x.x, x.y, x.w, x.h, x.hue), (y.x, y.y, y.w, y.h, y.hue), "{}", x.name);
+            assert_eq!(
+                (x.x, x.y, x.w, x.h, x.hue),
+                (y.x, y.y, y.w, y.h, y.hue),
+                "{}",
+                x.name
+            );
         }
     }
 
     #[test]
     fn single_child_chains_collapse_into_one_district() {
-        let index = build(vec![F::new("a/b/c/x.go", 10), F::new("a/b/c/y.go", 10), F::new("z.go", 5)], &[]);
+        let index = build(
+            vec![
+                F::new("a/b/c/x.go", 10),
+                F::new("a/b/c/y.go", 10),
+                F::new("z.go", 5),
+            ],
+            &[],
+        );
         let view = View::build(&index, &Graph::build(&index));
-        let names: Vec<&str> = view.nodes.iter().filter(|n| n.is_dir()).map(|n| n.name.as_str()).collect();
+        let names: Vec<&str> = view
+            .nodes
+            .iter()
+            .filter(|n| n.is_dir())
+            .map(|n| n.name.as_str())
+            .collect();
         assert_eq!(names, ["repo", "a/b/c"]);
-        assert_eq!(view.of_dir[index.dir_by_path("a").unwrap() as usize], view.of_dir[index.dir_by_path("a/b/c").unwrap() as usize]);
-        assert_eq!(view.files_under_dir(index.dir_by_path("a/b").unwrap()).len(), 2);
+        assert_eq!(
+            view.of_dir[index.dir_by_path("a").unwrap() as usize],
+            view.of_dir[index.dir_by_path("a/b/c").unwrap() as usize]
+        );
+        assert_eq!(
+            view.files_under_dir(index.dir_by_path("a/b").unwrap())
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -651,15 +859,23 @@ mod tests {
         }
         // inside the symbol's lines the symbol is hit; far out only the district is
         let (x, y) = view.line_pos(v, 10);
-        assert_eq!(view.hit(&index, x + 3.0, y + 3.0, 1.0).unwrap().0, Node::Sym(index.files[f as usize].sym0));
-        assert!(matches!(view.hit(&index, x + 3.0, y + 3.0, 0.0001).unwrap().0, Node::Dir(_)));
+        assert_eq!(
+            view.hit(&index, x + 3.0, y + 3.0, 1.0).unwrap().0,
+            Node::Sym(index.files[f as usize].sym0)
+        );
+        assert!(matches!(
+            view.hit(&index, x + 3.0, y + 3.0, 0.0001).unwrap().0,
+            Node::Dir(_)
+        ));
         assert!(view.hit(&index, -10.0, -10.0, 1.0).is_none());
     }
 
     #[test]
     fn segments_cover_a_range_across_columns() {
         let (index, _, view) = repo();
-        let v = view.file(index.file_by_path("pkg/util/f3.go").unwrap()).unwrap();
+        let v = view
+            .file(index.file_by_path("pkg/util/f3.go").unwrap())
+            .unwrap();
         let mut total = 0.0;
         let mut n = 0;
         view.segments(v, v.rows - 4, v.rows + 5, |r| {
@@ -684,8 +900,14 @@ mod tests {
     fn users_sit_above_what_they_use() {
         // app uses api uses store; util is used by all: bands put app first and util last
         let mut files = Vec::new();
-        for (d, calls) in [("app", vec!["api_f", "util_f"]), ("api", vec!["store_f", "util_f"]), ("store", vec!["util_f"]), ("util", vec![])] {
-            let mut f = F::new(&format!("{d}/x.go"), 300).sym(&format!("{d}_f"), SymKind::Fn, 1, 200);
+        for (d, calls) in [
+            ("app", vec!["api_f", "util_f"]),
+            ("api", vec!["store_f", "util_f"]),
+            ("store", vec!["util_f"]),
+            ("util", vec![]),
+        ] {
+            let mut f =
+                F::new(&format!("{d}/x.go"), 300).sym(&format!("{d}_f"), SymKind::Fn, 1, 200);
             for c in calls {
                 f = f.call(c);
             }
@@ -695,6 +917,11 @@ mod tests {
         let view = View::build(&index, &Graph::build(&index));
         let y = |d: &str| view.dir(index.dir_by_path(d).unwrap()).unwrap().y;
         let x = |d: &str| view.dir(index.dir_by_path(d).unwrap()).unwrap().x;
-        assert!((y("app"), x("app")) < (y("util"), x("util")), "app {:?} util {:?}", (y("app"), x("app")), (y("util"), x("util")));
+        assert!(
+            (y("app"), x("app")) < (y("util"), x("util")),
+            "app {:?} util {:?}",
+            (y("app"), x("app")),
+            (y("util"), x("util"))
+        );
     }
 }

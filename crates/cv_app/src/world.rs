@@ -7,7 +7,7 @@ use cv_core::model::{Index, Lang};
 use cv_core::resolve;
 use cv_core::review::RawFile;
 use cv_core::search::Finder;
-use cv_core::syntax::{highlight, Source};
+use cv_core::syntax::{Source, highlight};
 use cv_index::git::{self, Commit};
 use cv_index::lsp;
 use cv_index::repo;
@@ -33,7 +33,12 @@ pub struct World {
 pub enum Job {
     Source(u32, PathBuf, Lang),
     Diff(git::Change),
-    Definition { file: PathBuf, lang: Lang, line: u32, character: u32 },
+    Definition {
+        file: PathBuf,
+        lang: Lang,
+        line: u32,
+        character: u32,
+    },
     SaveNotes(PathBuf, String),
     Reindex,
 }
@@ -62,13 +67,19 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
-fn load(root: &PathBuf, cache: bool) -> std::io::Result<World> {
+fn load(root: &std::path::Path, cache: bool) -> std::io::Result<World> {
     let cache_file = cache.then(|| cv_index::cache::cache_path(root));
     let t = Instant::now();
     let scan = repo::scan(root, cache_file.as_deref())?;
     let scan_ms = ms(t);
     let t = Instant::now();
-    let index = resolve::resolve(&resolve::Input { root: &scan.root.to_string_lossy(), name: &scan.name, head: &scan.head, facts: &scan.facts, manifests: &scan.manifests });
+    let index = resolve::resolve(&resolve::Input {
+        root: &scan.root.to_string_lossy(),
+        name: &scan.name,
+        head: &scan.head,
+        facts: &scan.facts,
+        manifests: &scan.manifests,
+    });
     let resolve_ms = ms(t);
     let t = Instant::now();
     let graph = Graph::build(&index);
@@ -81,7 +92,18 @@ fn load(root: &PathBuf, cache: bool) -> std::io::Result<World> {
     let t = Instant::now();
     let finder = Finder::build(&index, &graph, &view);
     let find_ms = ms(t);
-    Ok(World { root: scan.root, index, graph, view, calls, entries, finder, stats: scan.stats, grammars: cv_index::extract::grammars(), ms: [scan_ms, resolve_ms, layout_ms, flow_ms, find_ms] })
+    Ok(World {
+        root: scan.root,
+        index,
+        graph,
+        view,
+        calls,
+        entries,
+        finder,
+        stats: scan.stats,
+        grammars: cv_index::extract::grammars(),
+        ms: [scan_ms, resolve_ms, layout_ms, flow_ms, find_ms],
+    })
 }
 
 pub fn notes_path(root: &std::path::Path) -> PathBuf {
@@ -112,23 +134,45 @@ pub fn worker(root: PathBuf, cache: bool, jobs: Receiver<Job>, out: Sender<Msg>,
             return;
         }
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    send(Msg::History(git::history(&root, now), git::commit_count(&root)));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    send(Msg::History(
+        git::history(&root, now),
+        git::commit_count(&root),
+    ));
     let mut servers = lsp::Servers::detect(&root);
     send(Msg::Servers(servers.status()));
     while let Ok(job) = jobs.recv() {
         let ok = match job {
             Job::Source(file, path, lang) => {
-                let text = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                let text = std::fs::read(&path)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
                 send(Msg::Source(file, Box::new(highlight(lang, text))))
             }
             Job::Diff(change) => {
                 let d = git::diff(&root, change);
                 let ok = d.is_some();
-                let d = d.unwrap_or(git::Diff { text: String::new(), commits: Vec::new(), untracked: Vec::new() });
-                send(Msg::Diff(Box::new(DiffResult { change, files: cv_core::review::parse_diff(&d.text), untracked: d.untracked, commits: d.commits, ok })))
+                let d = d.unwrap_or(git::Diff {
+                    text: String::new(),
+                    commits: Vec::new(),
+                    untracked: Vec::new(),
+                });
+                send(Msg::Diff(Box::new(DiffResult {
+                    change,
+                    files: cv_core::review::parse_diff(&d.text),
+                    untracked: d.untracked,
+                    commits: d.commits,
+                    ok,
+                })))
             }
-            Job::Definition { file, lang, line, character } => {
+            Job::Definition {
+                file,
+                lang,
+                line,
+                character,
+            } => {
                 let found = servers.definition(&file, lang, line, character);
                 send(Msg::Servers(servers.status())) && send(Msg::Definition(found))
             }

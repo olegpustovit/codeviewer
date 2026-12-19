@@ -35,4 +35,5 @@ lto = "thin"
 debug = "line-tables-only"
 
 [workspace.lints.rust]
+warnings = "deny"
 unsafe_code = "deny"

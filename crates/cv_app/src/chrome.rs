@@ -1,6 +1,6 @@
 //! The top bar (name, history, path, panel switches, review and notes), the status bar and the gutters between panels.
-use crate::app::{Act, App, Panel, BOTTOM, GUTTER, TOP};
-use crate::draw::{self, c, ca, fill, rect, text, text_in, text_right, ui, Txt};
+use crate::app::{Act, App, BOTTOM, GUTTER, Panel, TOP};
+use crate::draw::{self, Txt, c, ca, fill, rect, text, text_in, text_right, ui};
 use crate::txt;
 use cv_core::model::Node;
 use cv_index::git;
@@ -9,10 +9,28 @@ use pxui::{Paint, Stroke};
 use std::fmt::Write;
 
 /// A word that switches something: ink and an underline when on, dim when off. Returns its width.
-pub fn switch(app: &mut App, p: &mut Paint, x: f32, y: f32, label: &str, on: bool, act: Act) -> f32 {
+pub fn switch(
+    app: &mut App,
+    p: &mut Paint,
+    x: f32,
+    y: f32,
+    label: &str,
+    on: bool,
+    act: Act,
+) -> f32 {
     let pal = app.pal;
-    let hover = draw::inside(rect(x - 6.0, y - 6.0, label.len() as f32 * 7.6 + 12.0, 30.0), app.pointer);
-    let w = text(p, x, y, ui(13.5, if on { 600 } else { 500 }), c(if on || hover { pal.text } else { pal.dim }), label);
+    let hover = draw::inside(
+        rect(x - 6.0, y - 6.0, label.len() as f32 * 7.6 + 12.0, 30.0),
+        app.pointer,
+    );
+    let w = text(
+        p,
+        x,
+        y,
+        ui(13.5, if on { 600 } else { 500 }),
+        c(if on || hover { pal.text } else { pal.dim }),
+        label,
+    );
     if on {
         fill(p, rect(x, y + 21.0, w, 2.0), c(pal.accent));
     }
@@ -40,16 +58,24 @@ pub fn top(app: &mut App, p: &mut Paint, r: Rect) {
     x += text(p, x, 14.0, ui(25.0, 700), c(pal.text), &w.index.name) + 18.0;
 
     // back and forward
-    for (left, can, act) in [(true, app.nav.can_back(), Act::Back), (false, app.nav.can_forward(), Act::Forward)] {
-        arrow(p, x + 9.0, 30.0, left, c(if can { pal.text } else { pal.faint }));
+    for (left, can, act) in [
+        (true, app.nav.can_back(), Act::Back),
+        (false, app.nav.can_forward(), Act::Forward),
+    ] {
+        arrow(
+            p,
+            x + 9.0,
+            30.0,
+            left,
+            c(if can { pal.text } else { pal.faint }),
+        );
         app.hit(rect(x - 2.0, 14.0, 24.0, 32.0), act);
         x += 26.0;
     }
     x += 10.0;
 
     // the path of the selection: every step can be clicked
-    let right_w = 640.0f32.min(r.w * 0.55);
-    let crumbs_end = r.w - right_w - 20.0;
+    let crumbs_end = r.w - app.top_right_w - 44.0;
     match app.sel {
         Some(sel) => {
             let mut path = std::mem::take(&mut app.crumbs);
@@ -64,7 +90,15 @@ pub fn top(app: &mut App, p: &mut Paint, r: Rect) {
                     Node::Sym(s) => w.index.syms[s as usize].short(),
                     other => w.index.label(other),
                 };
-                let used = text_in(p, x, 21.0, (crumbs_end - x).max(0.0), ui(13.0, if last { 600 } else { 500 }), c(if last { pal.text } else { pal.dim }), name);
+                let used = text_in(
+                    p,
+                    x,
+                    21.0,
+                    (crumbs_end - x).max(0.0),
+                    ui(13.0, if last { 600 } else { 500 }),
+                    c(if last { pal.text } else { pal.dim }),
+                    name,
+                );
                 app.hit(rect(x - 3.0, 14.0, used + 6.0, 32.0), Act::Select(node));
                 x += used;
                 if !last {
@@ -76,40 +110,78 @@ pub fn top(app: &mut App, p: &mut Paint, r: Rect) {
         None => {
             let mut t = Txt::new();
             let _ = write!(t, "{}", w.index.head);
-            text_in(p, x, 21.0, (crumbs_end - x).max(0.0), ui(13.0, 500), c(pal.dim), t.as_str());
+            text_in(
+                p,
+                x,
+                21.0,
+                (crumbs_end - x).max(0.0),
+                ui(13.0, 500),
+                c(pal.dim),
+                t.as_str(),
+            );
         }
     }
 
-    // right side, laid out from the right edge
-    let mut x = r.w - 18.0;
-    let project_w = 52.0;
-    x -= project_w;
-    switch(app, p, x, 20.0, "project", app.project_open, Act::Project);
-    x -= 22.0;
-    let notes = app.notes.list.len();
-    let label = txt!("notes {notes}");
-    x -= label.as_str().len() as f32 * 7.4;
-    switch(app, p, x, 20.0, label.as_str(), app.notes_open, Act::NotesList);
-    x -= 22.0 + 64.0;
-    switch(app, p, x, 20.0, "comment", app.comment_mode, Act::Comment);
-    x -= 18.0;
-    fill(p, rect(x, 20.0, 1.0, 20.0), c(pal.line2));
+    // right side: laid out left to right from where it began last frame, so the measured widths set the spacing
+    let start = r.w - 18.0 - app.top_right_w;
+    let mut x = start;
+    for panel in Panel::ALL {
+        x += switch(
+            app,
+            p,
+            x,
+            20.0,
+            panel.name(),
+            app.panels[panel as usize],
+            Act::Toggle(panel),
+        ) + 16.0;
+    }
+    fill(p, rect(x + 2.0, 20.0, 1.0, 20.0), c(pal.line2));
+    x += 20.0;
     // review: the change sets that exist
     let n = app.commit_count.min(5);
     let many = txt!("last {n} commits");
-    let sets: [(&str, git::Change, bool); 3] = [(many.as_str(), git::Change::Commits(n.max(2)), n >= 2), ("last commit", git::Change::Commits(1), app.commit_count >= 1), ("working tree", git::Change::Working, w.stats.git)];
+    let sets: [(&str, git::Change, bool); 3] = [
+        ("working tree", git::Change::Working, w.stats.git),
+        (
+            "last commit",
+            git::Change::Commits(1),
+            app.commit_count >= 1,
+        ),
+        (many.as_str(), git::Change::Commits(n.max(2)), n >= 2),
+    ];
     for (label, kind, available) in sets {
-        if !available {
-            continue;
+        if available {
+            x += switch(
+                app,
+                p,
+                x,
+                20.0,
+                label,
+                app.change_kind == Some(kind),
+                Act::Review(kind),
+            ) + 16.0;
         }
-        x -= 16.0 + label.len() as f32 * 7.3;
-        switch(app, p, x, 20.0, label, app.change_kind == Some(kind), Act::Review(kind));
     }
-    x -= 18.0;
-    fill(p, rect(x, 20.0, 1.0, 20.0), c(pal.line2));
-    for panel in Panel::ALL.into_iter().rev() {
-        x -= 16.0 + panel.name().len() as f32 * 7.6;
-        switch(app, p, x, 20.0, panel.name(), app.panels[panel as usize], Act::Toggle(panel));
+    fill(p, rect(x + 2.0, 20.0, 1.0, 20.0), c(pal.line2));
+    x += 20.0;
+    x += switch(app, p, x, 20.0, "comment", app.comment_mode, Act::Comment) + 16.0;
+    let notes = app.notes.list.len();
+    x += switch(
+        app,
+        p,
+        x,
+        20.0,
+        txt!("notes {notes}").as_str(),
+        app.notes_open,
+        Act::NotesList,
+    ) + 16.0;
+    x += switch(app, p, x, 20.0, "project", app.project_open, Act::Project);
+    let measured = x - start;
+    if (measured - app.top_right_w).abs() > 0.5 {
+        // one more frame so the row sits where its real width puts it
+        app.top_right_w = measured;
+        app.zooming_until = app.now + 0.05;
     }
 }
 
@@ -119,12 +191,27 @@ pub fn bottom(app: &mut App, p: &mut Paint, r: Rect) {
     fill(p, rect(r.x, r.y, r.w, 1.0), c(pal.line2));
     let y = r.y + 9.0;
     let Some(w) = app.world.clone() else {
-        text(p, 18.0, y, ui(12.0, 500), c(pal.dim), app.failed.as_deref().unwrap_or(app.stage));
+        text(
+            p,
+            18.0,
+            y,
+            ui(12.0, 500),
+            c(pal.dim),
+            app.failed.as_deref().unwrap_or(app.stage),
+        );
         return;
     };
     let mut t = Txt::new();
     if let Some(change) = app.change.as_ref() {
-        let _ = write!(t, "{} of {} stops seen · {} changed lines left · +{} −{}", change.seen(), change.route.len(), change.lines_left(), change.add, change.del);
+        let _ = write!(
+            t,
+            "{} of {} stops seen · {} changed lines left · +{} −{}",
+            change.seen(),
+            change.route.len(),
+            change.lines_left(),
+            change.add,
+            change.del
+        );
     } else if app.change_waiting {
         let _ = t.write_str("reading the change…");
     } else {
@@ -133,9 +220,17 @@ pub fn bottom(app: &mut App, p: &mut Paint, r: Rect) {
         draw::count(&mut t, w.view.root().lines);
         let _ = t.write_str(" lines · ");
         draw::count(&mut t, w.index.syms.len() as u64);
-        let _ = write!(t, " symbols · indexed in {:.0} ms", w.ms.iter().sum::<f64>());
+        let _ = write!(
+            t,
+            " symbols · indexed in {:.0} ms",
+            w.ms.iter().sum::<f64>()
+        );
         if w.stats.reused > 0 {
-            let _ = write!(t, " ({} of {} files from cache)", w.stats.reused, w.stats.files);
+            let _ = write!(
+                t,
+                " ({} of {} files from cache)",
+                w.stats.reused, w.stats.files
+            );
         }
     }
     let used = text(p, 18.0, y, ui(12.0, 500), c(pal.dim), t.as_str());
@@ -146,10 +241,30 @@ pub fn bottom(app: &mut App, p: &mut Paint, r: Rect) {
     } else {
         "type  jump     ← →  callers, callees     alt ← →  back, forward     c  comment     1–4  panels     0  whole map"
     };
-    text_right(p, 18.0 + used + 20.0, y, r.w - 36.0 - used - 20.0, ui(12.0, 400), c(pal.faint), hint);
+    text_right(
+        p,
+        18.0 + used + 20.0,
+        y,
+        r.w - 36.0 - used - 20.0,
+        ui(12.0, 400),
+        c(pal.faint),
+        hint,
+    );
     if app.now - app.copied_at < 1.6 {
-        fill(p, rect(r.w / 2.0 - 110.0, r.y + 4.0, 220.0, 26.0), c(pal.text));
-        draw::text_center(p, r.w / 2.0 - 110.0, r.y + 9.0, 220.0, ui(12.0, 600), c(pal.bg), "notes copied to the clipboard");
+        fill(
+            p,
+            rect(r.w / 2.0 - 110.0, r.y + 4.0, 220.0, 26.0),
+            c(pal.text),
+        );
+        draw::text_center(
+            p,
+            r.w / 2.0 - 110.0,
+            r.y + 9.0,
+            220.0,
+            ui(12.0, 600),
+            c(pal.bg),
+            "notes copied to the clipboard",
+        );
     }
 }
 
@@ -164,9 +279,24 @@ pub fn ground(app: &mut App, p: &mut Paint, r: Rect) {
         }
         if let Some(left) = prev {
             let x = app.rects[panel as usize].x - GUTTER;
-            let hot = draw::inside(rect(x, TOP, GUTTER, r.h - TOP - BOTTOM), app.pointer) || app.press.as_ref().is_some_and(|pr| pr.gutter == Some((left, panel)));
-            fill(p, rect(x + (GUTTER - 1.0) / 2.0, TOP, 1.0, r.h - TOP - BOTTOM), if hot { c(pal.accent) } else { ca(pal.text, 0.14) });
-            app.hit(rect(x, TOP, GUTTER, r.h - TOP - BOTTOM), Act::Gutter(left, panel));
+            let hot = draw::inside(rect(x, TOP, GUTTER, r.h - TOP - BOTTOM), app.pointer)
+                || app
+                    .press
+                    .as_ref()
+                    .is_some_and(|pr| pr.gutter == Some((left, panel)));
+            fill(
+                p,
+                rect(x + (GUTTER - 1.0) / 2.0, TOP, 1.0, r.h - TOP - BOTTOM),
+                if hot {
+                    c(pal.accent)
+                } else {
+                    ca(pal.text, 0.14)
+                },
+            );
+            app.hit(
+                rect(x, TOP, GUTTER, r.h - TOP - BOTTOM),
+                Act::Gutter(left, panel),
+            );
         }
         prev = Some(panel);
     }

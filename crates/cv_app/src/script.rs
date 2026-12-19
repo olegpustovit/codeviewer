@@ -16,6 +16,7 @@ pub struct Script {
     pub dark: Option<bool>,
     bench_frame: usize,
     samples: Vec<(usize, f64, u64)>,
+    draws: Vec<(usize, f64, u64)>,
 }
 
 fn find(app: &App, name: &str) -> Option<Node> {
@@ -33,7 +34,21 @@ fn find(app: &App, name: &str) -> Option<Node> {
 
 impl Script {
     pub fn new(text: &str, shot: Option<String>, bench: bool) -> Script {
-        Script { steps: text.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(), at: 0, shot, bench, settle: 0, dark: None, bench_frame: 0, samples: Vec::new() }
+        Script {
+            steps: text
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            at: 0,
+            shot,
+            bench,
+            settle: 0,
+            dark: None,
+            bench_frame: 0,
+            samples: Vec::new(),
+            draws: Vec::new(),
+        }
     }
 
     pub fn waiting(&self, app: &App) -> bool {
@@ -51,6 +66,7 @@ impl Script {
             }
             let step = self.steps[self.at].clone();
             self.at += 1;
+            app.dirty = true;
             self.settle = 0;
             let (cmd, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
             match cmd {
@@ -64,11 +80,12 @@ impl Script {
                     app.fly = None;
                     let r = app.map_rect();
                     let centre = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-                    if let (Some(sel), Some(w)) = (app.sel, app.world.as_ref()) {
-                        if let Some((_, first)) = w.view.box_of(&w.index, sel) {
-                            app.cam.x = first.x + first.w / 2.0 - r.w as f64 / app.cam.z / 2.0;
-                            app.cam.y = first.y + (first.h / 2.0).min(r.h as f64 / (px / LH) * 0.4) - r.h as f64 / app.cam.z / 2.0;
-                        }
+                    if let (Some(sel), Some(w)) = (app.sel, app.world.as_ref())
+                        && let Some((_, first)) = w.view.box_of(&w.index, sel)
+                    {
+                        app.cam.x = first.x + first.w / 2.0 - r.w as f64 / app.cam.z / 2.0;
+                        app.cam.y = first.y + (first.h / 2.0).min(r.h as f64 / (px / LH) * 0.4)
+                            - r.h as f64 / app.cam.z / 2.0;
                     }
                     app.zoom_about(centre, (px / LH) / app.cam.z);
                     app.zooming_until = 0.0;
@@ -125,11 +142,20 @@ impl Script {
                 }
                 "move" | "click" => {
                     if let Some((x, y)) = arg.split_once(',') {
-                        let p = (x.trim().parse().unwrap_or(0.0), y.trim().parse().unwrap_or(0.0));
+                        let p = (
+                            x.trim().parse().unwrap_or(0.0),
+                            y.trim().parse().unwrap_or(0.0),
+                        );
                         let mut list = vec![input::Event::PointerMoved(p)];
                         if cmd == "click" {
-                            list.push(input::Event::PointerPressed(input::MouseButton::LeftButton, p));
-                            list.push(input::Event::PointerReleased(input::MouseButton::LeftButton, p));
+                            list.push(input::Event::PointerPressed(
+                                input::MouseButton::LeftButton,
+                                p,
+                            ));
+                            list.push(input::Event::PointerReleased(
+                                input::MouseButton::LeftButton,
+                                p,
+                            ));
                         }
                         app.events(&list);
                     }
@@ -141,11 +167,24 @@ impl Script {
     }
 
     /// After a frame: take the screenshot or collect a benchmark sample. Returns true when the run is over.
-    pub fn after_frame(&mut self, app: &mut App, graphics: &mut Graphics, window: &mut Window, ui: &Ui, build_ms: f64, allocs: u64) -> Result<bool, String> {
+    pub fn after_frame(
+        &mut self,
+        app: &mut App,
+        graphics: &mut Graphics,
+        window: &mut Window,
+        ui: &Ui,
+        build_ms: f64,
+        allocs: u64,
+    ) -> Result<bool, String> {
         if let Some(e) = &app.failed {
             return Err(e.clone());
         }
-        if self.waiting(app) || self.at < self.steps.len() || app.fly.is_some() || app.src_goal.is_some() || !app.fitted {
+        if self.waiting(app)
+            || self.at < self.steps.len()
+            || app.fly.is_some()
+            || app.src_goal.is_some()
+            || !app.fitted
+        {
             self.settle = 0;
             return Ok(false);
         }
@@ -157,39 +196,107 @@ impl Script {
             return Ok(self.bench(app, build_ms, allocs));
         }
         if let Some(path) = &self.shot {
-            let (w, h, px) = graphics.screenshot(window, ui).map_err(|e| format!("{e:?}"))?;
+            let (w, h, px) = graphics
+                .screenshot(window, ui)
+                .map_err(|e| format!("{e:?}"))?;
             std::fs::write(path, cv_core::png::encode(w, h, &px)).map_err(|e| e.to_string())?;
-            println!("{path} {w}x{h} frame {build_ms:.2} ms, {allocs} allocations, opened {:.0} ms, first map frame {:.0} ms", app.opened_ms, app.first_frame_ms);
+            println!(
+                "{path} {w}x{h} frame {build_ms:.2} ms, {allocs} allocations, opened {:.0} ms, first map frame {:.0} ms",
+                app.opened_ms, app.first_frame_ms
+            );
         }
         Ok(true)
     }
 
     /// Scenes of 120 frames each: still, panning, zooming through every level of detail, and changing the selection.
     fn bench(&mut self, app: &mut App, build_ms: f64, allocs: u64) -> bool {
-        const SCENES: [&str; 5] = ["still, whole repository", "pan", "zoom in through every level", "still, source text", "selection changes"];
+        const SCENES: [&str; 7] = [
+            "still, whole repository",
+            "pan, whole repository",
+            "zoom in through every level (first time)",
+            "zoom in through every level (again)",
+            "pan over source text",
+            "still, source text",
+            "selection changes",
+        ];
         const PER: usize = 120;
         let scene = self.bench_frame / PER;
         let k = self.bench_frame % PER;
+        app.dirty = true;
         if self.bench_frame > 0 {
             // the first frames of a scene warm caches (glyphs at new sizes): they are reported separately
-            self.samples.push(((self.bench_frame - 1) / PER, build_ms, allocs));
+            self.samples
+                .push(((self.bench_frame - 1) / PER, build_ms, allocs));
+            self.draws.push((
+                (self.bench_frame - 1) / PER,
+                app.draw_ms as f64,
+                app.draw_allocs,
+            ));
         }
         if scene >= SCENES.len() {
-            println!("opened in {:.0} ms, first map frame at {:.0} ms", app.opened_ms, app.first_frame_ms);
+            println!(
+                "opened in {:.0} ms, first map frame at {:.0} ms",
+                app.opened_ms, app.first_frame_ms
+            );
             if let Some(w) = app.world.as_ref() {
-                println!("index: scan {:.0} ms, resolve {:.0} ms, layout {:.0} ms, flow {:.0} ms, search {:.0} ms; {} files ({} from cache), {} symbols", w.ms[0], w.ms[1], w.ms[2], w.ms[3], w.ms[4], w.stats.files, w.stats.reused, w.index.syms.len());
+                println!(
+                    "index: scan {:.0} ms, resolve {:.0} ms, layout {:.0} ms, flow {:.0} ms, search {:.0} ms; {} files ({} from cache), {} symbols",
+                    w.ms[0],
+                    w.ms[1],
+                    w.ms[2],
+                    w.ms[3],
+                    w.ms[4],
+                    w.stats.files,
+                    w.stats.reused,
+                    w.index.syms.len()
+                );
             }
             for (i, name) in SCENES.iter().enumerate() {
-                let mut ms: Vec<f64> = self.samples.iter().filter(|s| s.0 == i).map(|s| s.1).collect();
-                let a: Vec<u64> = self.samples.iter().filter(|s| s.0 == i).map(|s| s.2).collect();
+                let mut ms: Vec<f64> = self
+                    .samples
+                    .iter()
+                    .filter(|s| s.0 == i)
+                    .map(|s| s.1)
+                    .collect();
+                let a: Vec<u64> = self
+                    .samples
+                    .iter()
+                    .filter(|s| s.0 == i)
+                    .map(|s| s.2)
+                    .collect();
                 ms.sort_by(|x, y| x.total_cmp(y));
                 let warm = &a[a.len().min(20)..];
+                let mut d: Vec<f64> = self
+                    .draws
+                    .iter()
+                    .filter(|s| s.0 == i)
+                    .map(|s| s.1)
+                    .collect();
+                d.sort_by(|x, y| x.total_cmp(y));
+                let da = self
+                    .draws
+                    .iter()
+                    .filter(|s| s.0 == i)
+                    .skip(20)
+                    .map(|s| s.2)
+                    .max()
+                    .unwrap_or(0);
+                println!(
+                    "{name}: present median {:.2} ms, p95 {:.2} ms, max {:.2} ms, allocations after warm-up max {da}",
+                    d[d.len() / 2],
+                    d[d.len() * 95 / 100],
+                    d[d.len() - 1]
+                );
                 println!(
                     "{name:<32} frame build+paint: median {:.2} ms, p95 {:.2} ms, max {:.2} ms; allocations per frame: median {}, max {} (after the first 20 frames: max {})",
                     ms[ms.len() / 2],
                     ms[ms.len() * 95 / 100],
                     ms[ms.len() - 1],
-                    { let mut s = a.clone(); s.sort_unstable(); s[s.len() / 2] },
+                    {
+                        let mut s = a.clone();
+                        s.sort_unstable();
+                        s[s.len() / 2]
+                    },
                     a.iter().max().unwrap_or(&0),
                     warm.iter().max().unwrap_or(&0)
                 );
@@ -206,15 +313,16 @@ impl Script {
                 }
             }
             1 => app.cam.x += (if k < PER / 2 { 6.0 } else { -6.0 }) / app.cam.z,
-            2 => {
+            2 | 3 => {
                 let (lo, hi) = app.zoom_limits();
                 if k == 0 {
                     app.fit(false);
                 }
-                app.zoom_about(centre, (hi / lo).powf(1.0 / PER as f64));
+                app.zoom_about(centre, (hi / lo / 2.2).powf(1.0 / PER as f64));
                 app.zooming_until = 0.0;
             }
-            3 => {}
+            4 => app.cam.y += (if k < PER / 2 { 9.0 } else { -9.0 }) / app.cam.z,
+            5 => {}
             _ => {
                 if let Some(w) = app.world.as_ref() {
                     let n = w.index.syms.len().max(1);

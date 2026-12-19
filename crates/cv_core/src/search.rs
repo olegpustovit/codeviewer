@@ -31,7 +31,11 @@ fn score(q: &str, lower: &str, original: &str, rank: f32) -> f32 {
         Some(0) => (if lower.len() == q.len() { 300.0 } else { 200.0 }) - len * 0.2 + rank,
         Some(i) => {
             let prev = lower.as_bytes()[i - 1];
-            let boundary = matches!(prev, b'_' | b'.' | b'/' | b':' | b' ' | b'-') || original.as_bytes().get(i).is_some_and(u8::is_ascii_uppercase);
+            let boundary = matches!(prev, b'_' | b'.' | b'/' | b':' | b' ' | b'-')
+                || original
+                    .as_bytes()
+                    .get(i)
+                    .is_some_and(u8::is_ascii_uppercase);
             (if boundary { 150.0 } else { 100.0 }) - i as f32 * 0.5 - len * 0.1 + rank
         }
         None => {
@@ -53,7 +57,11 @@ fn score(q: &str, lower: &str, original: &str, rank: f32) -> f32 {
 
 impl Finder {
     pub fn build(index: &Index, graph: &Graph, view: &View) -> Finder {
-        let mut f = Finder { items: Vec::with_capacity(index.syms.len() + index.files.len() + index.dirs.len()), lower: String::new(), original: String::new() };
+        let mut f = Finder {
+            items: Vec::with_capacity(index.syms.len() + index.files.len() + index.dirs.len()),
+            lower: String::new(),
+            original: String::new(),
+        };
         let add = |f: &mut Finder, node: Node, name: &str, rank: f32| {
             if name.is_empty() || name.len() > 200 {
                 return;
@@ -63,7 +71,12 @@ impl Finder {
             f.lower.push_str(name);
             f.lower[start as usize..].make_ascii_lowercase();
             f.original.push_str(name);
-            f.items.push(Item { node, start, len: name.len() as u16, rank });
+            f.items.push(Item {
+                node,
+                start,
+                len: name.len() as u16,
+                rank,
+            });
         };
         for (i, d) in index.dirs.iter().enumerate() {
             if view.dir(i as u32).is_some() && !d.name.is_empty() {
@@ -72,7 +85,12 @@ impl Finder {
         }
         for (i, file) in index.files.iter().enumerate() {
             if view.shows(i as u32) {
-                add(&mut f, Node::File(i as u32), &file.name, 8.0 - if file.test { 6.0 } else { 0.0 });
+                add(
+                    &mut f,
+                    Node::File(i as u32),
+                    &file.name,
+                    8.0 - if file.test { 6.0 } else { 0.0 },
+                );
             }
         }
         for (i, s) in index.syms.iter().enumerate() {
@@ -80,7 +98,10 @@ impl Finder {
                 continue;
             }
             let used = graph.sym_in.of(i as u32).len() as f32;
-            let rank = (1.0 + used).ln() * 2.5 + if s.public { 2.0 } else { 0.0 } - if s.test { 8.0 } else { 0.0 } - s.depth as f32 * 1.5 + if s.kind.is_type() { 2.0 } else { 0.0 };
+            let rank = (1.0 + used).ln() * 2.5 + if s.public { 2.0 } else { 0.0 }
+                - if s.test { 8.0 } else { 0.0 }
+                - s.depth as f32 * 1.5
+                + if s.kind.is_type() { 2.0 } else { 0.0 };
             add(&mut f, Node::Sym(i as u32), s.short(), rank);
         }
         f
@@ -102,10 +123,17 @@ impl Finder {
         }
         lowered[..n].copy_from_slice(&q.as_bytes()[..n]);
         lowered[..n].make_ascii_lowercase();
-        let Ok(q) = std::str::from_utf8(&lowered[..n]) else { return };
+        let Ok(q) = std::str::from_utf8(&lowered[..n]) else {
+            return;
+        };
         for it in &self.items {
             let range = it.start as usize..it.start as usize + it.len as usize;
-            let s = score(q, &self.lower[range.clone()], &self.original[range], it.rank);
+            let s = score(
+                q,
+                &self.lower[range.clone()],
+                &self.original[range],
+                it.rank,
+            );
             if s <= 0.0 || (out.len() == limit && s <= out[limit - 1].score) {
                 continue;
             }
@@ -113,7 +141,13 @@ impl Finder {
             if out.len() == limit {
                 out.pop();
             }
-            out.insert(at, Hit { node: it.node, score: s });
+            out.insert(
+                at,
+                Hit {
+                    node: it.node,
+                    score: s,
+                },
+            );
         }
     }
 }
@@ -122,14 +156,24 @@ impl Finder {
 mod tests {
     use super::*;
     use crate::model::SymKind;
-    use crate::resolve::testing::{build, sym, F};
+    use crate::resolve::testing::{F, build, sym};
 
     fn finder() -> (Index, Finder) {
         let index = build(
             vec![
-                F::new("server/handler.go", 40).package("server").sym("HandleRequest", SymKind::Fn, 1, 10).sym("render", SymKind::Fn, 12, 20).sym("Renderer", SymKind::Struct, 22, 30),
-                F::new("server/render_test.go", 20).package("server").sym("TestRender", SymKind::Fn, 1, 10).call("render"),
-                F::new("store/store.go", 30).package("store").sym("Open", SymKind::Fn, 1, 10).sym("reopen", SymKind::Fn, 12, 20),
+                F::new("server/handler.go", 40)
+                    .package("server")
+                    .sym("HandleRequest", SymKind::Fn, 1, 10)
+                    .sym("render", SymKind::Fn, 12, 20)
+                    .sym("Renderer", SymKind::Struct, 22, 30),
+                F::new("server/render_test.go", 20)
+                    .package("server")
+                    .sym("TestRender", SymKind::Fn, 1, 10)
+                    .call("render"),
+                F::new("store/store.go", 30)
+                    .package("store")
+                    .sym("Open", SymKind::Fn, 1, 10)
+                    .sym("reopen", SymKind::Fn, 12, 20),
             ],
             &[],
         );
@@ -142,7 +186,9 @@ mod tests {
     fn names(index: &Index, f: &Finder, q: &str) -> Vec<String> {
         let mut out = Vec::new();
         f.query(q, 8, &mut out);
-        out.iter().map(|h| index.label(h.node).to_string()).collect()
+        out.iter()
+            .map(|h| index.label(h.node).to_string())
+            .collect()
     }
 
     #[test]
@@ -151,7 +197,11 @@ mod tests {
         let got = names(&index, &f, "render");
         assert_eq!(got[0], "render");
         assert_eq!(got[1], "Renderer");
-        assert!(got.iter().position(|n| n == "render_test.go").unwrap() < got.iter().position(|n| n == "TestRender").unwrap(), "{got:?}");
+        assert!(
+            got.iter().position(|n| n == "render_test.go").unwrap()
+                < got.iter().position(|n| n == "TestRender").unwrap(),
+            "{got:?}"
+        );
         assert_eq!(names(&index, &f, "open"), ["Open", "reopen"]);
     }
 

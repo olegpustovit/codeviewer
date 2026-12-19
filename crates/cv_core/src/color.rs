@@ -99,17 +99,43 @@ impl Palette {
         }
     }
     pub const fn of(dark: bool) -> Palette {
-        if dark { Palette::dark() } else { Palette::light() }
+        if dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        }
     }
     /// The pigment of a district: eight stops around the wheel, interpolated by hue.
     pub fn district(&self, hue: f64) -> Rgb {
-        const LIGHT: [[u8; 3]; 8] = [[98, 150, 224], [138, 126, 220], [204, 114, 154], [224, 122, 98], [222, 164, 76], [112, 174, 118], [74, 166, 154], [86, 158, 198]];
-        const DARK: [[u8; 3]; 8] = [[82, 134, 218], [122, 108, 212], [196, 96, 142], [214, 106, 82], [210, 150, 62], [90, 164, 106], [62, 158, 146], [72, 142, 188]];
+        const LIGHT: [[u8; 3]; 8] = [
+            [98, 150, 224],
+            [138, 126, 220],
+            [204, 114, 154],
+            [224, 122, 98],
+            [222, 164, 76],
+            [112, 174, 118],
+            [74, 166, 154],
+            [86, 158, 198],
+        ];
+        const DARK: [[u8; 3]; 8] = [
+            [82, 134, 218],
+            [122, 108, 212],
+            [196, 96, 142],
+            [214, 106, 82],
+            [210, 150, 62],
+            [90, 164, 106],
+            [62, 158, 146],
+            [72, 142, 188],
+        ];
         let stops = if self.dark { &DARK } else { &LIGHT };
         let u = (hue - 200.0).rem_euclid(360.0) / 360.0 * 8.0;
         let i = (u.floor() as usize) % 8;
         let (a, b) = (stops[i], stops[(i + 1) % 8]);
-        mix(Rgb(a[0], a[1], a[2]), Rgb(b[0], b[1], b[2]), (u - u.floor()) as f32)
+        mix(
+            Rgb(a[0], a[1], a[2]),
+            Rgb(b[0], b[1], b[2]),
+            (u - u.floor()) as f32,
+        )
     }
 }
 
@@ -139,7 +165,14 @@ impl Lod {
     pub fn at(line_px: f32) -> Lod {
         let far = 1.0 - smoothstep(1.25, 2.9, line_px);
         let text = smoothstep(5.0, 6.5, line_px);
-        Lod { far, blocks: 1.0 - far, bars: (1.0 - far) * (1.0 - text), text, syntax: smoothstep(8.0, 10.5, line_px), sticky: smoothstep(8.0, 10.5, line_px) }
+        Lod {
+            far,
+            blocks: 1.0 - far,
+            bars: (1.0 - far) * (1.0 - text),
+            text,
+            syntax: smoothstep(8.0, 10.5, line_px),
+            sticky: smoothstep(8.0, 10.5, line_px),
+        }
     }
 }
 
@@ -165,7 +198,11 @@ mod tests {
         let blocks = Lod::at(4.0);
         assert_eq!((blocks.far, blocks.bars, blocks.text), (0.0, 1.0, 0.0));
         let between = Lod::at(5.75);
-        assert!(between.text > 0.0 && between.text < 1.0 && (between.bars + between.text - 1.0).abs() < 1e-6);
+        assert!(
+            between.text > 0.0
+                && between.text < 1.0
+                && (between.bars + between.text - 1.0).abs() < 1e-6
+        );
         let code = Lod::at(16.0);
         assert_eq!((code.text, code.syntax, code.bars), (1.0, 1.0, 0.0));
         assert_eq!(Lod::at(7.0).syntax, 0.0);
@@ -174,7 +211,10 @@ mod tests {
     #[test]
     fn mixing_is_linear_and_clamped() {
         assert_eq!(mix(Rgb(0, 0, 0), Rgb(200, 100, 50), 0.5), Rgb(100, 50, 25));
-        assert_eq!(mix(Rgb(10, 10, 10), Rgb(200, 100, 50), 2.0), Rgb(200, 100, 50));
+        assert_eq!(
+            mix(Rgb(10, 10, 10), Rgb(200, 100, 50), 2.0),
+            Rgb(200, 100, 50)
+        );
         assert_eq!(hex(0xff5d42), Rgb(255, 93, 66));
     }
 }

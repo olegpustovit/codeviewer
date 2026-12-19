@@ -4,9 +4,9 @@ use crate::draw::inside;
 use crate::world::{DiffResult, Job, Msg, World};
 use cv_core::color::Palette;
 use cv_core::flow::{self, Chart, Group, Levels, Start};
-use cv_core::graph::{relations, Direction, Rel};
+use cv_core::graph::{Direction, Rel, relations};
 use cv_core::layout;
-use cv_core::model::{Lang, Node, NONE};
+use cv_core::model::{Lang, NONE, Node};
 use cv_core::nav::History;
 use cv_core::notes::Notes;
 use cv_core::review::Change;
@@ -76,7 +76,6 @@ pub enum Act {
     StartServers,
     Reindex,
     Fit,
-    Close,
     /// Swallows the click (the body of an overlay).
     Block,
 }
@@ -110,18 +109,10 @@ pub struct Place {
     pub flow_root: u32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum TreeKind {
-    Dir,
-    File,
-    Sym,
-}
-
 #[derive(Clone, Copy)]
 pub struct TreeRow {
     pub node: Node,
     pub depth: u16,
-    pub kind: TreeKind,
     pub open: bool,
 }
 
@@ -146,7 +137,6 @@ pub struct Draft {
     pub line: u32,
     pub symbol: String,
     pub text: String,
-    pub node: Node,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -206,7 +196,6 @@ pub struct App {
     pub src_scroll: f32,
     pub src_goal: Option<f32>,
     pub src_body: Rect,
-    pub src_line_h: f32,
     pub src_reveal: Option<u32>,
     pub sources: HashMap<u32, Box<Source>>,
     pub pending: HashSet<u32>,
@@ -242,6 +231,15 @@ pub struct App {
     pub last_click: (f64, (f32, f32)),
     pub crumbs: Vec<Node>,
     pub animating: bool,
+    pub tree_stack: Vec<(Node, u16)>,
+    pub top_right_w: f32,
+    /// Region paints so far: the benchmark checks that frames it times really drew.
+    pub paints: u64,
+    pub draw_ms: f32,
+    pub draw_allocs: u64,
+    /// Something changed without input (a worker message, a script step): the next frame must be built.
+    pub dirty: bool,
+    pub src_inserts: Vec<crate::source::Insert>,
 }
 
 impl App {
@@ -255,7 +253,7 @@ impl App {
             size: (1440.0, 900.0),
             now: 0.0,
             panels: [true, true, false, true],
-            widths: [250.0, 0.0, 520.0, 560.0],
+            widths: [250.0, 0.0, 700.0, 560.0],
             rects: [Rect::new(0.0, 0.0, 0.0, 0.0); 4],
             hits: Vec::with_capacity(512),
             pointer: (-1.0, -1.0),
@@ -269,7 +267,11 @@ impl App {
             dep_depth: 2,
             dep_dir: Direction::Both,
             nav: History::new(200),
-            cam: Camera { x: 0.0, y: 0.0, z: 0.1 },
+            cam: Camera {
+                x: 0.0,
+                y: 0.0,
+                z: 0.1,
+            },
             fly: None,
             fitted: false,
             zooming_until: 0.0,
@@ -278,12 +280,15 @@ impl App {
             tree_dirty: true,
             tree_scroll: 0.0,
             tree_reveal: false,
-            flow: FlowView { root: NONE, depth: 4, ..FlowView::default() },
+            flow: FlowView {
+                root: NONE,
+                depth: 4,
+                ..FlowView::default()
+            },
             src_file: None,
             src_scroll: 0.0,
             src_goal: None,
             src_body: Rect::new(0.0, 0.0, 0.0, 0.0),
-            src_line_h: 21.0,
             src_reveal: None,
             sources: HashMap::new(),
             pending: HashSet::new(),
@@ -315,6 +320,13 @@ impl App {
             last_click: (-10.0, (0.0, 0.0)),
             crumbs: Vec::with_capacity(32),
             animating: false,
+            tree_stack: Vec::with_capacity(256),
+            top_right_w: 640.0,
+            paints: 0,
+            draw_ms: 0.0,
+            draw_allocs: 0,
+            dirty: true,
+            src_inserts: Vec::with_capacity(64),
         }
     }
 
@@ -323,7 +335,11 @@ impl App {
     }
 
     fn act_at(&self, p: (f32, f32)) -> Option<Act> {
-        self.hits.iter().rev().find(|h| inside(h.r, p)).map(|h| h.act)
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| inside(h.r, p))
+            .map(|h| h.act)
     }
 
     pub fn region_at(&self, p: (f32, f32)) -> Region {
@@ -353,12 +369,17 @@ impl App {
         self.size = (w, h);
         let on = self.panels;
         let shown = move || Panel::ALL.into_iter().filter(move |p| on[*p as usize]);
-        let flex = if self.panels[Panel::Map as usize] { Some(Panel::Map) } else { shown().last() };
+        let flex = if self.panels[Panel::Map as usize] {
+            Some(Panel::Map)
+        } else {
+            shown().next_back()
+        };
         let gutters = shown().count().saturating_sub(1) as f32 * GUTTER;
         let mut fixed = 0.0;
         for p in shown() {
             if Some(p) != flex {
-                self.widths[p as usize] = self.widths[p as usize].clamp(160.0, (w - gutters - 200.0).max(160.0));
+                self.widths[p as usize] =
+                    self.widths[p as usize].clamp(160.0, (w - gutters - 200.0).max(160.0));
                 fixed += self.widths[p as usize];
             }
         }
@@ -368,8 +389,13 @@ impl App {
         let mut x: f32 = 0.0;
         self.rects = [Rect::new(0.0, 0.0, 0.0, 0.0); 4];
         for p in shown() {
-            let pw = if Some(p) == flex { (w - gutters - fixed * squeeze).max(0.0) } else { self.widths[p as usize] * squeeze };
-            self.rects[p as usize] = Rect::new(x.round(), TOP, pw.round(), (h - TOP - BOTTOM).max(0.0));
+            let pw = if Some(p) == flex {
+                (w - gutters - fixed * squeeze).max(0.0)
+            } else {
+                self.widths[p as usize] * squeeze
+            };
+            self.rects[p as usize] =
+                Rect::new(x.round(), TOP, pw.round(), (h - TOP - BOTTOM).max(0.0));
             x += pw + GUTTER;
         }
     }
@@ -381,7 +407,9 @@ impl App {
             Msg::Stage(s) => self.stage = s,
             Msg::Failed(e) => self.failed = Some(e),
             Msg::World(w) => {
-                let keep = self.sel.and_then(|n| self.world.clone().map(|old| (old.index.locate(n), n)));
+                let keep = self
+                    .sel
+                    .and_then(|n| self.world.clone().map(|old| (old.index.locate(n), n)));
                 self.tree_open = vec![false; w.index.dirs.len()];
                 if let Some(first) = self.tree_open.first_mut() {
                     *first = true;
@@ -431,9 +459,15 @@ impl App {
             Msg::Servers(s) => self.servers = s,
             Msg::Definition(found) => {
                 if let (Some((path, line)), Some(w)) = (found, self.world.clone()) {
-                    let rel = path.strip_prefix(&w.root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+                    let rel = path
+                        .strip_prefix(&w.root)
+                        .ok()
+                        .map(|p| p.to_string_lossy().replace('\\', "/"));
                     if let Some(file) = rel.and_then(|p| w.index.file_by_path(&p)) {
-                        let node = w.index.sym_at_line(file, line + 1).map_or(Node::File(file), Node::Sym);
+                        let node = w
+                            .index
+                            .sym_at_line(file, line + 1)
+                            .map_or(Node::File(file), Node::Sym);
                         self.select(Some(node), true, true);
                         self.src_reveal = Some(line + 1);
                     }
@@ -460,7 +494,11 @@ impl App {
 
     fn default_flow_root(&mut self) {
         let Some(w) = self.world.clone() else { return };
-        let first = w.entries.iter().find(|(_, list)| !list.is_empty()).map(|(_, list)| list[0].sym);
+        let first = w
+            .entries
+            .iter()
+            .find(|(_, list)| !list.is_empty())
+            .map(|(_, list)| list[0].sym);
         if let Some(root) = first {
             self.set_flow_root(root);
         }
@@ -478,7 +516,9 @@ impl App {
 
     fn flow_chain(&mut self) {
         self.flow.chain.clear();
-        let (Some(w), Some(Node::Sym(s))) = (self.world.clone(), self.sel) else { return };
+        let (Some(w), Some(Node::Sym(s))) = (self.world.clone(), self.sel) else {
+            return;
+        };
         if self.flow.levels.dist.contains_key(&s) {
             self.flow.chain = self.flow.levels.chain(&w.calls, s);
         }
@@ -488,7 +528,8 @@ impl App {
     pub fn select(&mut self, node: Option<Node>, record: bool, fly: bool) {
         let Some(w) = self.world.clone() else { return };
         self.sel = node;
-        self.rel = node.map(|n| relations(&w.index, &w.graph, &w.view, n, self.dep_depth, self.dep_dir));
+        self.rel =
+            node.map(|n| relations(&w.index, &w.graph, &w.view, n, self.dep_depth, self.dep_dir));
         self.tree_dirty = true;
         self.tree_reveal = true;
         if let Some(n) = node {
@@ -505,14 +546,15 @@ impl App {
                 self.want_source(file);
             }
             // a function elsewhere re-roots the chart at the nearest entry point that reaches it
-            if let Node::Sym(s) = n {
-                if w.index.syms[s as usize].kind.callable() && !self.flow.levels.dist.contains_key(&s) {
-                    let start = w.calls.find_start(s, &w.entries);
-                    let root = start.root;
-                    self.flow.start = Some(start);
-                    if root != NONE && root != self.flow.root {
-                        self.set_flow_root(root);
-                    }
+            if let Node::Sym(s) = n
+                && w.index.syms[s as usize].kind.callable()
+                && !self.flow.levels.dist.contains_key(&s)
+            {
+                let start = w.calls.find_start(s, &w.entries);
+                let root = start.root;
+                self.flow.start = Some(start);
+                if root != NONE && root != self.flow.root {
+                    self.set_flow_root(root);
                 }
             }
             // open the tree down to it
@@ -527,10 +569,8 @@ impl App {
             }
         }
         self.flow_chain();
-        if fly {
-            if let Some(n) = node {
-                self.fly_to(n);
-            }
+        if fly && let Some(n) = node {
+            self.fly_to(n);
         }
         if record {
             self.record();
@@ -538,7 +578,11 @@ impl App {
     }
 
     pub fn record(&mut self) {
-        self.nav.push(Place { sel: self.sel, panels: self.panels, flow_root: self.flow.root });
+        self.nav.push(Place {
+            sel: self.sel,
+            panels: self.panels,
+            flow_root: self.flow.root,
+        });
     }
 
     fn restore(&mut self, place: Place) {
@@ -568,7 +612,9 @@ impl App {
         let Some(w) = self.world.clone() else { return };
         let f = &w.index.files[file as usize];
         self.pending.insert(file);
-        let _ = self.jobs.send(Job::Source(file, w.root.join(&f.path), f.lang));
+        let _ = self
+            .jobs
+            .send(Job::Source(file, w.root.join(&f.path), f.lang));
     }
 
     // ---- camera
@@ -578,7 +624,9 @@ impl App {
     }
 
     pub fn zoom_limits(&self) -> (f64, f64) {
-        let (Some(w), r) = (self.world.clone(), self.map_rect()) else { return (0.01, 1.8) };
+        let (Some(w), r) = (self.world.clone(), self.map_rect()) else {
+            return (0.01, 1.8);
+        };
         let root = w.view.root_box();
         let fit = (r.w as f64 / root.w.max(1.0)).min(r.h as f64 / root.h.max(1.0));
         ((fit * 0.5).min(1.8), 1.8)
@@ -587,15 +635,25 @@ impl App {
     pub fn frame_box(&self, b: layout::Rect, fill: f64, max_z: f64) -> Camera {
         let r = self.map_rect();
         let (lo, hi) = self.zoom_limits();
-        let z = ((r.w as f64 * fill / b.w.max(1.0)).min(r.h as f64 * fill / b.h.max(1.0))).clamp(lo, hi.min(max_z));
-        Camera { x: b.x + b.w / 2.0 - r.w as f64 / z / 2.0, y: b.y + b.h / 2.0 - r.h as f64 / z / 2.0, z }
+        let z = ((r.w as f64 * fill / b.w.max(1.0)).min(r.h as f64 * fill / b.h.max(1.0)))
+            .clamp(lo, hi.min(max_z));
+        Camera {
+            x: b.x + b.w / 2.0 - r.w as f64 / z / 2.0,
+            y: b.y + b.h / 2.0 - r.h as f64 / z / 2.0,
+            z,
+        }
     }
 
     pub fn fit(&mut self, animate: bool) {
         let Some(w) = self.world.clone() else { return };
         let to = self.frame_box(w.view.root_box(), 0.96, 1.8);
         if animate {
-            self.fly = Some(Fly { from: self.cam, to, start: self.now, duration: 0.32 });
+            self.fly = Some(Fly {
+                from: self.cam,
+                to,
+                start: self.now,
+                duration: 0.32,
+            });
         } else {
             self.cam = to;
             self.fly = None;
@@ -607,28 +665,55 @@ impl App {
         if !self.panels[Panel::Map as usize] || self.map_rect().w < 10.0 {
             return;
         }
-        let Some((bounds, first)) = w.view.box_of(&w.index, node) else { return };
+        let Some((bounds, first)) = w.view.box_of(&w.index, node) else {
+            return;
+        };
         let r = self.map_rect();
         let to = match node {
             Node::Sym(_) => {
                 // close enough to read, and the start of the symbol in view
-                let z = (r.h as f64 * 0.8 / bounds.h.max(1.0)).min(r.w as f64 * 0.8 / bounds.w.max(1.0)).clamp(0.42, 0.78).max(self.cam.z.min(1.0));
-                let cx = if bounds.w * z <= r.w as f64 { bounds.x + bounds.w / 2.0 } else { first.x + r.w as f64 / z / 2.0 - 40.0 };
-                let top = if bounds.h * z <= r.h as f64 * 0.9 { bounds.y + bounds.h / 2.0 - r.h as f64 / z / 2.0 } else { first.y - 60.0 / z };
-                Camera { x: cx - r.w as f64 / z / 2.0, y: top, z }
+                let z = (r.h as f64 * 0.8 / bounds.h.max(1.0))
+                    .min(r.w as f64 * 0.8 / bounds.w.max(1.0))
+                    .clamp(0.42, 0.78)
+                    .max(self.cam.z.min(1.0));
+                let cx = if bounds.w * z <= r.w as f64 {
+                    bounds.x + bounds.w / 2.0
+                } else {
+                    first.x + r.w as f64 / z / 2.0 - 40.0
+                };
+                let top = if bounds.h * z <= r.h as f64 * 0.9 {
+                    bounds.y + bounds.h / 2.0 - r.h as f64 / z / 2.0
+                } else {
+                    first.y - 60.0 / z
+                };
+                Camera {
+                    x: cx - r.w as f64 / z / 2.0,
+                    y: top,
+                    z,
+                }
             }
             Node::File(_) => self.frame_box(bounds, 0.86, 0.9),
             Node::Dir(_) => self.frame_box(bounds, 0.9, 0.9),
         };
         // already comfortably in view at a readable scale: stay
-        let seen = bounds.x >= self.cam.x && bounds.y >= self.cam.y && bounds.x + bounds.w <= self.cam.x + r.w as f64 / self.cam.z && bounds.y + bounds.h <= self.cam.y + r.h as f64 / self.cam.z;
-        let readable = bounds.h * self.cam.z > r.h as f64 * 0.12 || bounds.w * self.cam.z > r.w as f64 * 0.12;
+        let seen = bounds.x >= self.cam.x
+            && bounds.y >= self.cam.y
+            && bounds.x + bounds.w <= self.cam.x + r.w as f64 / self.cam.z
+            && bounds.y + bounds.h <= self.cam.y + r.h as f64 / self.cam.z;
+        let readable =
+            bounds.h * self.cam.z > r.h as f64 * 0.12 || bounds.w * self.cam.z > r.w as f64 * 0.12;
         if seen && readable {
             return;
         }
         // longer flights for longer trips: 140 to 420 ms
-        let travel = ((to.x - self.cam.x).abs() * to.z + (to.y - self.cam.y).abs() * to.z) / 1200.0 + (to.z / self.cam.z).ln().abs();
-        self.fly = Some(Fly { from: self.cam, to, start: self.now, duration: (0.14 + travel * 0.09).min(0.42) });
+        let travel = ((to.x - self.cam.x).abs() * to.z + (to.y - self.cam.y).abs() * to.z) / 1200.0
+            + (to.z / self.cam.z).ln().abs();
+        self.fly = Some(Fly {
+            from: self.cam,
+            to,
+            start: self.now,
+            duration: (0.14 + travel * 0.09).min(0.42),
+        });
     }
 
     /// Advances animations; returns whether another frame is needed.
@@ -642,11 +727,19 @@ impl App {
             let z = f.from.z * (f.to.z / f.from.z).powf(e);
             let r = self.map_rect();
             let (w, h) = (r.w as f64, r.h as f64);
-            let k = if (f.to.z - f.from.z).abs() < 1e-9 { e } else { (1.0 / f.from.z - 1.0 / z) / (1.0 / f.from.z - 1.0 / f.to.z) };
+            let k = if (f.to.z - f.from.z).abs() < 1e-9 {
+                e
+            } else {
+                (1.0 / f.from.z - 1.0 / z) / (1.0 / f.from.z - 1.0 / f.to.z)
+            };
             let (c0x, c0y) = (f.from.x + w / f.from.z / 2.0, f.from.y + h / f.from.z / 2.0);
             let (c1x, c1y) = (f.to.x + w / f.to.z / 2.0, f.to.y + h / f.to.z / 2.0);
             let (cx, cy) = (c0x + (c1x - c0x) * k, c0y + (c1y - c0y) * k);
-            self.cam = Camera { x: cx - w / z / 2.0, y: cy - h / z / 2.0, z };
+            self.cam = Camera {
+                x: cx - w / z / 2.0,
+                y: cy - h / z / 2.0,
+                z,
+            };
             if t >= 1.0 {
                 self.cam = f.to;
                 self.fly = None;
@@ -676,14 +769,21 @@ impl App {
         let z = (self.cam.z * factor).clamp(lo, hi);
         let (px, py) = ((p.0 - r.x) as f64, (p.1 - r.y) as f64);
         let (wx, wy) = (self.cam.x + px / self.cam.z, self.cam.y + py / self.cam.z);
-        self.cam = Camera { x: wx - px / z, y: wy - py / z, z };
+        self.cam = Camera {
+            x: wx - px / z,
+            y: wy - py / z,
+            z,
+        };
         self.fly = None;
         self.zooming_until = self.now + 0.12;
     }
 
     pub fn to_world(&self, p: (f32, f32)) -> (f64, f64) {
         let r = self.map_rect();
-        (self.cam.x + (p.0 - r.x) as f64 / self.cam.z, self.cam.y + (p.1 - r.y) as f64 / self.cam.z)
+        (
+            self.cam.x + (p.0 - r.x) as f64 / self.cam.z,
+            self.cam.y + (p.1 - r.y) as f64 / self.cam.z,
+        )
     }
 
     // ---- actions
@@ -695,7 +795,10 @@ impl App {
         }
         // keep the same world point in the middle of the map while panels come and go
         let r = self.map_rect();
-        let centre = (self.cam.x + r.w as f64 / self.cam.z / 2.0, self.cam.y + r.h as f64 / self.cam.z / 2.0);
+        let centre = (
+            self.cam.x + r.w as f64 / self.cam.z / 2.0,
+            self.cam.y + r.h as f64 / self.cam.z / 2.0,
+        );
         self.panels[panel as usize] = on;
         self.layout(self.size.0, self.size.1);
         let r = self.map_rect();
@@ -710,7 +813,14 @@ impl App {
         self.dep_depth = depth.clamp(1, 6);
         self.dep_dir = dir;
         if let (Some(w), Some(n)) = (self.world.clone(), self.sel) {
-            self.rel = Some(relations(&w.index, &w.graph, &w.view, n, self.dep_depth, self.dep_dir));
+            self.rel = Some(relations(
+                &w.index,
+                &w.graph,
+                &w.view,
+                n,
+                self.dep_depth,
+                self.dep_dir,
+            ));
         }
     }
 
@@ -728,7 +838,9 @@ impl App {
     }
 
     pub fn go_stop(&mut self, pos: usize) {
-        let Some(c) = self.change.as_ref() else { return };
+        let Some(c) = self.change.as_ref() else {
+            return;
+        };
         let Some(&s) = c.route.get(pos) else { return };
         let stop = &c.stops[s as usize];
         let (node, line) = (stop.node, stop.first_line);
@@ -739,7 +851,9 @@ impl App {
 
     /// Tab: marks the current stop seen and moves to the next unseen one. Shift+Tab steps back.
     pub fn step_route(&mut self, forward: bool) {
-        let Some(c) = self.change.as_mut() else { return };
+        let Some(c) = self.change.as_mut() else {
+            return;
+        };
         if !forward {
             let pos = self.route_pos.map_or(0, |p| p.saturating_sub(1));
             self.go_stop(pos);
@@ -758,7 +872,10 @@ impl App {
 
     pub fn save_notes(&self) {
         if let Some(w) = self.world.clone() {
-            let _ = self.jobs.send(Job::SaveNotes(crate::world::notes_path(&w.root), self.notes.encode()));
+            let _ = self.jobs.send(Job::SaveNotes(
+                crate::world::notes_path(&w.root),
+                self.notes.encode(),
+            ));
         }
     }
 
@@ -770,20 +887,35 @@ impl App {
             Node::File(f) => (w.index.files[f as usize].path.clone(), line, String::new()),
             Node::Sym(s) => {
                 let sym = &w.index.syms[s as usize];
-                (w.index.files[sym.file as usize].path.clone(), if line >= sym.a && line <= sym.b { line } else { sym.a }, sym.name.clone())
+                (
+                    w.index.files[sym.file as usize].path.clone(),
+                    if line >= sym.a && line <= sym.b {
+                        line
+                    } else {
+                        sym.a
+                    },
+                    sym.name.clone(),
+                )
             }
         };
-        self.draft = Some(Draft { path, line, symbol, text: String::new(), node });
+        self.draft = Some(Draft {
+            path,
+            line,
+            symbol,
+            text: String::new(),
+        });
         self.comment_mode = false;
     }
 
     fn commit_note(&mut self) {
-        if let Some(d) = self.draft.take() {
-            if !d.text.trim().is_empty() {
-                let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
-                self.notes.add(&d.path, d.line, &d.symbol, &d.text, time);
-                self.save_notes();
-            }
+        if let Some(d) = self.draft.take()
+            && !d.text.trim().is_empty()
+        {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_secs());
+            self.notes.add(&d.path, d.line, &d.symbol, &d.text, time);
+            self.save_notes();
         }
     }
 
@@ -803,11 +935,27 @@ impl App {
 
     /// Callers (-1) or callees (+1) of the selected function: the first one, preferring the flow chart's path.
     pub fn step_call(&mut self, dir: i32) {
-        let (Some(w), Some(Node::Sym(s))) = (self.world.clone(), self.sel) else { return };
-        let list = if dir < 0 { w.calls.callers(s) } else { w.calls.callees(s) };
+        let (Some(w), Some(Node::Sym(s))) = (self.world.clone(), self.sel) else {
+            return;
+        };
+        let list = if dir < 0 {
+            w.calls.callers(s)
+        } else {
+            w.calls.callees(s)
+        };
         let at = self.flow.chain.iter().position(|&x| x == s);
-        let on_chain = at.and_then(|i| if dir < 0 { i.checked_sub(1) } else { Some(i + 1) }).and_then(|i| self.flow.chain.get(i).copied());
-        let pick = on_chain.filter(|c| list.contains(c)).or_else(|| list.first().copied());
+        let on_chain = at
+            .and_then(|i| {
+                if dir < 0 {
+                    i.checked_sub(1)
+                } else {
+                    Some(i + 1)
+                }
+            })
+            .and_then(|i| self.flow.chain.get(i).copied());
+        let pick = on_chain
+            .filter(|c| list.contains(c))
+            .or_else(|| list.first().copied());
         if let Some(t) = pick {
             self.select(Some(Node::Sym(t)), true, true);
         }
@@ -816,34 +964,69 @@ impl App {
     /// Cmd+click on a name: the definition the index resolved for it, else the best match by name, else a language server.
     pub fn go_definition(&mut self, file: u32, line: u32, byte_in_line: u32) {
         let Some(w) = self.world.clone() else { return };
-        let Some(src) = self.sources.get(&file) else { return };
-        let Some((a, b)) = src.word_at(line, byte_in_line) else { return };
+        let Some(src) = self.sources.get(&file) else {
+            return;
+        };
+        let Some((a, b)) = src.word_at(line, byte_in_line) else {
+            return;
+        };
         let word = &src.text[a as usize..b as usize];
         let mut found = None;
         let mut at = w.index.sym_at_line(file, line);
         while let Some(s) = at {
-            found = w.graph.sym_out.of(s).iter().copied().find(|&t| w.index.syms[t as usize].short() == word);
+            found = w
+                .graph
+                .sym_out
+                .of(s)
+                .iter()
+                .copied()
+                .find(|&t| w.index.syms[t as usize].short() == word);
             let parent = w.index.syms[s as usize].parent;
-            at = if found.is_none() && parent != NONE { Some(parent) } else { None };
+            at = if found.is_none() && parent != NONE {
+                Some(parent)
+            } else {
+                None
+            };
         }
-        let found = found.or_else(|| w.index.file_refs.iter().find(|r| r.from == file && w.index.syms[r.to as usize].short() == word).map(|r| r.to)).or_else(|| {
-            // a definition in this file, then anywhere with exactly this name
-            w.index.file_syms(file).find(|&s| w.index.syms[s as usize].short() == word && w.index.syms[s as usize].a != line).or_else(|| {
-                let mut hits = Vec::new();
-                w.finder.query(word, 4, &mut hits);
-                hits.iter().find_map(|h| match h.node {
-                    Node::Sym(s) if w.index.syms[s as usize].short() == word => Some(s),
-                    _ => None,
-                })
+        let found = found
+            .or_else(|| {
+                w.index
+                    .file_refs
+                    .iter()
+                    .find(|r| r.from == file && w.index.syms[r.to as usize].short() == word)
+                    .map(|r| r.to)
             })
-        });
+            .or_else(|| {
+                // a definition in this file, then anywhere with exactly this name
+                w.index
+                    .file_syms(file)
+                    .find(|&s| {
+                        w.index.syms[s as usize].short() == word
+                            && w.index.syms[s as usize].a != line
+                    })
+                    .or_else(|| {
+                        let mut hits = Vec::new();
+                        w.finder.query(word, 4, &mut hits);
+                        hits.iter().find_map(|h| match h.node {
+                            Node::Sym(s) if w.index.syms[s as usize].short() == word => Some(s),
+                            _ => None,
+                        })
+                    })
+            });
         match found {
             Some(s) => self.select(Some(Node::Sym(s)), true, true),
             None => {
                 let f = &w.index.files[file as usize];
                 if f.lang != Lang::Other {
-                    let character = src.line(line)[..(a - src.line_start(line)) as usize].chars().count() as u32;
-                    let _ = self.jobs.send(Job::Definition { file: w.root.join(&f.path), lang: f.lang, line: line - 1, character });
+                    let character = src.line(line)[..(a - src.line_start(line)) as usize]
+                        .chars()
+                        .count() as u32;
+                    let _ = self.jobs.send(Job::Definition {
+                        file: w.root.join(&f.path),
+                        lang: f.lang,
+                        line: line - 1,
+                        character,
+                    });
                 }
             }
         }
@@ -879,7 +1062,12 @@ impl App {
                 let target = self.notes.get(id).map(|n| (n.path.clone(), n.line));
                 if let (Some((path, line)), Some(w)) = (target, self.world.clone()) {
                     let node = match w.index.file_by_path(&path) {
-                        Some(f) => Some(w.index.sym_at_line(f, line.max(1)).filter(|_| line > 0).map_or(Node::File(f), Node::Sym)),
+                        Some(f) => Some(
+                            w.index
+                                .sym_at_line(f, line.max(1))
+                                .filter(|_| line > 0)
+                                .map_or(Node::File(f), Node::Sym),
+                        ),
                         None => w.index.dir_by_path(&path).map(Node::Dir),
                     };
                     if let Some(n) = node {
@@ -916,18 +1104,38 @@ impl App {
                     self.flow.more.push(g);
                 }
             }
-            Act::CellMore(r, col) => self.flow.expanded = if self.flow.expanded == Some((r, col)) { None } else { Some((r, col)) },
-            Act::TreeToggle(d) => {
-                if let Some(open) = self.tree_open.get_mut(d as usize) {
-                    *open = !*open;
-                    self.tree_dirty = true;
+            Act::CellMore(r, col) => {
+                self.flow.expanded = if self.flow.expanded == Some((r, col)) {
+                    None
+                } else {
+                    Some((r, col))
                 }
+            }
+            Act::TreeToggle(d) => {
+                if self.comment_mode {
+                    self.begin_note(Node::Dir(d), 0);
+                    return;
+                }
+                // a folder opens on the first click and closes when clicked again while selected
+                let was_selected = self.sel == Some(Node::Dir(d));
+                let was_open = self.tree_open.get(d as usize).copied().unwrap_or(false);
+                self.select(Some(Node::Dir(d)), true, true);
+                if let Some(open) = self.tree_open.get_mut(d as usize) {
+                    *open = !(was_open && was_selected);
+                }
+                self.tree_dirty = true;
+                self.tree_reveal = false;
             }
             Act::StartServers => {
                 if let Some(w) = self.world.clone() {
                     for (lang, _) in &w.index.langs {
                         if *lang != Lang::Other {
-                            let _ = self.jobs.send(Job::Definition { file: w.root.join("."), lang: *lang, line: 0, character: 0 });
+                            let _ = self.jobs.send(Job::Definition {
+                                file: w.root.join("."),
+                                lang: *lang,
+                                line: 0,
+                                character: 0,
+                            });
                         }
                     }
                 }
@@ -937,9 +1145,6 @@ impl App {
                 let _ = self.jobs.send(Job::Reindex);
             }
             Act::Fit => self.fit(true),
-            Act::Close => {
-                self.close_overlays();
-            }
         }
     }
 
@@ -967,10 +1172,10 @@ impl App {
 
     fn insert_text(&mut self, s: &str) {
         let jump = self.draft.is_none() && self.jump_open;
-        if let Some(t) = self.editing() {
-            if t.len() + s.len() < 2000 {
-                t.extend(s.chars().filter(|c| !c.is_control()));
-            }
+        if let Some(t) = self.editing()
+            && t.len() + s.len() < 2000
+        {
+            t.extend(s.chars().filter(|c| !c.is_control()));
         }
         if jump {
             self.jump_search();
@@ -1006,7 +1211,10 @@ impl App {
                 if p.0 < r.x + crate::flow::LIST_W {
                     self.flow.list_scroll = (self.flow.list_scroll - step).max(0.0);
                 } else {
-                    self.flow.chart_scroll = ((self.flow.chart_scroll.0 - if wheel { 0.0 } else { dx }).max(0.0), (self.flow.chart_scroll.1 - step).max(0.0));
+                    self.flow.chart_scroll = (
+                        (self.flow.chart_scroll.0 - if wheel { 0.0 } else { dx }).max(0.0),
+                        (self.flow.chart_scroll.1 - step).max(0.0),
+                    );
                 }
             }
             _ => {}
@@ -1033,11 +1241,15 @@ impl App {
     }
 
     fn click_source(&mut self, p: (f32, f32)) {
-        let (Some(w), Some(file)) = (self.world.clone(), self.src_file) else { return };
+        let (Some(w), Some(file)) = (self.world.clone(), self.src_file) else {
+            return;
+        };
         if !inside(self.src_body, p) {
             return;
         }
-        let Some(line) = crate::source::line_at(self, p.1) else { return };
+        let Some(line) = crate::source::line_at(self, p.1) else {
+            return;
+        };
         if line == 0 || line > w.index.files[file as usize].lines {
             return;
         }
@@ -1047,7 +1259,10 @@ impl App {
             }
             return;
         }
-        let node = w.index.sym_at_line(file, line).map_or(Node::File(file), Node::Sym);
+        let node = w
+            .index
+            .sym_at_line(file, line)
+            .map_or(Node::File(file), Node::Sym);
         if self.comment_mode {
             self.begin_note(node, line);
         } else {
@@ -1092,7 +1307,9 @@ impl App {
                         self.jump_go(self.jump_cur);
                     }
                 }
-                Key::ArrowDown if self.jump_open => self.jump_cur = (self.jump_cur + 1).min(self.jump_hits.len().saturating_sub(1)),
+                Key::ArrowDown if self.jump_open => {
+                    self.jump_cur = (self.jump_cur + 1).min(self.jump_hits.len().saturating_sub(1))
+                }
                 Key::ArrowUp if self.jump_open => self.jump_cur = self.jump_cur.saturating_sub(1),
                 Key::KeyChar('k') if command => self.jump_open = false,
                 Key::KeyChar(ch) if !command && !self.typed => {
@@ -1172,7 +1389,15 @@ impl App {
                         }
                         let (moved, region, gutter) = (press.moved, press.region, press.gutter);
                         if let Some((left, right)) = gutter {
-                            let flex = if self.panels[Panel::Map as usize] { Panel::Map } else { Panel::ALL.into_iter().rev().find(|p| self.panels[*p as usize]).unwrap_or(Panel::Source) };
+                            let flex = if self.panels[Panel::Map as usize] {
+                                Panel::Map
+                            } else {
+                                Panel::ALL
+                                    .into_iter()
+                                    .rev()
+                                    .find(|p| self.panels[*p as usize])
+                                    .unwrap_or(Panel::Source)
+                            };
                             if left != flex && (left as usize) < flex as usize {
                                 self.widths[left as usize] += dx;
                             } else if right != flex {
@@ -1200,18 +1425,27 @@ impl App {
                                 Some(Act::Gutter(a, b)) => Some((a, b)),
                                 _ => None,
                             };
-                            self.press = Some(Press { at: p, region: self.region_at(p), moved: false, gutter });
+                            self.press = Some(Press {
+                                at: p,
+                                region: self.region_at(p),
+                                moved: false,
+                                gutter,
+                            });
                         }
                         _ => {}
                     }
                 }
                 Event::PointerReleased(MouseButton::LeftButton, p) => {
                     let p = (p.0 as f32, p.1 as f32);
-                    let Some(press) = self.press.take() else { continue };
+                    let Some(press) = self.press.take() else {
+                        continue;
+                    };
                     if press.moved || press.gutter.is_some() {
                         continue;
                     }
-                    let double = self.now - self.last_click.0 < 0.35 && (p.0 - self.last_click.1 .0).abs() + (p.1 - self.last_click.1 .1).abs() < 6.0;
+                    let double = self.now - self.last_click.0 < 0.35
+                        && (p.0 - self.last_click.1.0).abs() + (p.1 - self.last_click.1.1).abs()
+                            < 6.0;
                     self.last_click = (self.now, p);
                     if let Some(act) = self.act_at(p) {
                         self.perform(act);
@@ -1227,7 +1461,9 @@ impl App {
                     }
                 }
                 Event::Scrolled((x, y)) => self.scroll(self.pointer, *x as f32, *y as f32, true),
-                Event::TrackpadScrolled { delta, .. } => self.scroll(self.pointer, delta.0 as f32, delta.1 as f32, false),
+                Event::TrackpadScrolled { delta, .. } => {
+                    self.scroll(self.pointer, delta.0 as f32, delta.1 as f32, false)
+                }
                 Event::Pinched(scale) => {
                     if self.region_at(self.pointer) == Region::Panel(Panel::Map) {
                         self.zoom_about(self.pointer, *scale);
@@ -1239,13 +1475,16 @@ impl App {
         }
         // hover on the map follows the pointer
         self.hover = None;
-        if self.press.as_ref().is_none_or(|p| !p.moved) && self.region_at(self.pointer) == Region::Panel(Panel::Map) && self.act_at(self.pointer).is_none() {
-            if let Some(w) = self.world.clone() {
-                let (wx, wy) = self.to_world(self.pointer);
-                self.hover = w.view.hit(&w.index, wx, wy, self.cam.z);
-            }
+        if self.press.as_ref().is_none_or(|p| !p.moved)
+            && self.region_at(self.pointer) == Region::Panel(Panel::Map)
+            && self.act_at(self.pointer).is_none()
+            && let Some(w) = self.world.clone()
+        {
+            let (wx, wy) = self.to_world(self.pointer);
+            self.hover = w.view.hit(&w.index, wx, wy, self.cam.z);
         }
-        self.cursor_resize = matches!(self.act_at(self.pointer), Some(Act::Gutter(..))) || self.press.as_ref().is_some_and(|p| p.gutter.is_some());
+        self.cursor_resize = matches!(self.act_at(self.pointer), Some(Act::Gutter(..)))
+            || self.press.as_ref().is_some_and(|p| p.gutter.is_some());
     }
 }
 
