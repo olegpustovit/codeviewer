@@ -597,11 +597,18 @@ fn project(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
     );
     app.hit(rect(x - 6.0, y - 6.0, 200.0, 30.0), Act::Reindex);
     // numbers that change every frame are set in grid glyphs: shaping fresh text each frame would allocate
-    let t = txt!(
-        "last frame {:.2} ms, {} allocations",
-        app.frame_ms,
-        app.allocs
-    );
+    let t = if crate::COUNTING {
+        txt!(
+            "last frame {:.2} ms, {} allocations",
+            app.frame_ms,
+            app.allocs
+        )
+    } else {
+        txt!(
+            "last frame {:.2} ms (this build does not count allocations)",
+            app.frame_ms
+        )
+    };
     draw::glyphs(
         p,
         x,

@@ -118,7 +118,9 @@ fn names(
     for (i, &s) in list.iter().enumerate() {
         let name = w.index.syms[s as usize].short();
         let need = name.chars().count() as f32 * 7.3 + 14.0;
-        if i > 0 && at + need > x + room - 40.0 {
+        // room is kept for the count of the ones that do not fit
+        let avail = x + room - at - if i + 1 < list.len() { 40.0 } else { 0.0 };
+        if i > 0 && need > avail {
             text(
                 p,
                 at,
@@ -133,7 +135,7 @@ fn names(
             p,
             at,
             y - 0.5,
-            (x + room - at).max(0.0),
+            avail.max(0.0),
             mono(12.0, 500),
             c(pal.text),
             name,

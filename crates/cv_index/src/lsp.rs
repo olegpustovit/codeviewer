@@ -149,44 +149,187 @@ fn from_uri(u: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(bytes).ok()?))
 }
 
-/// The id of a JSON-RPC response, if the message is one (it has an id and no method).
-fn response_id(msg: &str) -> Option<u32> {
-    if msg.contains("\"method\"") {
-        return None;
-    }
-    let at = msg.find("\"id\":")?;
-    msg[at + 5..]
-        .trim_start()
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
+/// A JSON value, read just far enough to answer two questions about a server's message: is it the reply to a request,
+/// and where does it point. Servers order keys as they please (clangd sorts them, so "range" comes before "uri" and
+/// "end" before "start") and their capabilities contain every protocol word, so the text cannot be searched instead.
+#[derive(Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    List(Vec<Json>),
+    Object(Vec<(String, Json)>),
 }
 
-/// The first location in a definition result: its uri and zero-based line. Enough for Location, Location[] and LocationLink[].
+impl Json {
+    fn parse(text: &str) -> Option<Json> {
+        let mut at = 0;
+        let value = Json::value(text.as_bytes(), &mut at, 0)?;
+        Some(value)
+    }
+
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn space(b: &[u8], at: &mut usize) {
+        while *at < b.len() && b[*at].is_ascii_whitespace() {
+            *at += 1;
+        }
+    }
+
+    fn value(b: &[u8], at: &mut usize, depth: u32) -> Option<Json> {
+        if depth > 200 {
+            return None;
+        }
+        Json::space(b, at);
+        match *b.get(*at)? {
+            b'{' => {
+                *at += 1;
+                let mut pairs = Vec::new();
+                loop {
+                    Json::space(b, at);
+                    match *b.get(*at)? {
+                        b'}' => {
+                            *at += 1;
+                            return Some(Json::Object(pairs));
+                        }
+                        b',' => *at += 1,
+                        _ => {
+                            let key = Json::string(b, at)?;
+                            Json::space(b, at);
+                            if *b.get(*at)? != b':' {
+                                return None;
+                            }
+                            *at += 1;
+                            pairs.push((key, Json::value(b, at, depth + 1)?));
+                        }
+                    }
+                }
+            }
+            b'[' => {
+                *at += 1;
+                let mut items = Vec::new();
+                loop {
+                    Json::space(b, at);
+                    match *b.get(*at)? {
+                        b']' => {
+                            *at += 1;
+                            return Some(Json::List(items));
+                        }
+                        b',' => *at += 1,
+                        _ => items.push(Json::value(b, at, depth + 1)?),
+                    }
+                }
+            }
+            b'"' => Json::string(b, at).map(Json::Text),
+            b't' if b[*at..].starts_with(b"true") => {
+                *at += 4;
+                Some(Json::Bool(true))
+            }
+            b'f' if b[*at..].starts_with(b"false") => {
+                *at += 5;
+                Some(Json::Bool(false))
+            }
+            b'n' if b[*at..].starts_with(b"null") => {
+                *at += 4;
+                Some(Json::Null)
+            }
+            _ => {
+                let start = *at;
+                while *at < b.len()
+                    && matches!(b[*at], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                {
+                    *at += 1;
+                }
+                std::str::from_utf8(&b[start..*at])
+                    .ok()?
+                    .parse()
+                    .ok()
+                    .map(Json::Number)
+            }
+        }
+    }
+
+    fn string(b: &[u8], at: &mut usize) -> Option<String> {
+        if *b.get(*at)? != b'"' {
+            return None;
+        }
+        *at += 1;
+        let mut out = Vec::new();
+        loop {
+            match *b.get(*at)? {
+                b'"' => {
+                    *at += 1;
+                    return String::from_utf8(out).ok();
+                }
+                b'\\' => {
+                    let escaped = *b.get(*at + 1)?;
+                    *at += 2;
+                    let ch = match escaped {
+                        b'n' => '\n',
+                        b't' => '\t',
+                        b'r' => '\r',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'u' => {
+                            let hex = std::str::from_utf8(b.get(*at..*at + 4)?).ok()?;
+                            *at += 4;
+                            // a lone surrogate half has no character; paths and names here do not need the pair
+                            char::from_u32(u32::from_str_radix(hex, 16).ok()?).unwrap_or('\u{fffd}')
+                        }
+                        other => other as char,
+                    };
+                    out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                byte => {
+                    out.push(byte);
+                    *at += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The id of a JSON-RPC response, if the message is one: it has an id and no method.
+fn response_id(msg: &str) -> Option<u32> {
+    let json = Json::parse(msg)?;
+    if json.get("method").is_some() {
+        return None;
+    }
+    match json.get("id")? {
+        Json::Number(n) if *n >= 0.0 => Some(*n as u32),
+        _ => None,
+    }
+}
+
+/// The first place a definition reply points at: (file, zero-based line). The result is a Location, a list of them,
+/// or a list of LocationLinks.
 pub fn first_location(msg: &str) -> Option<(PathBuf, u32)> {
-    let key = if msg.contains("\"targetUri\"") {
-        "\"targetUri\":"
-    } else {
-        "\"uri\":"
+    let json = Json::parse(msg)?;
+    let result = json.get("result")?;
+    let place = match result {
+        Json::List(items) => items.first()?,
+        other => other,
     };
-    let at = msg.find(key)? + key.len();
-    let rest = msg[at..].trim_start().strip_prefix('"')?;
-    let path = from_uri(&rest[..rest.find('"')?])?;
-    let range_key = if key == "\"targetUri\":" {
-        "\"targetSelectionRange\""
-    } else {
-        "\"range\""
+    let (uri, range) = match place.get("targetUri") {
+        Some(uri) => (
+            uri,
+            place
+                .get("targetSelectionRange")
+                .or_else(|| place.get("targetRange"))?,
+        ),
+        None => (place.get("uri")?, place.get("range")?),
     };
-    let from = msg[at..].find(range_key).map_or(at, |r| at + r);
-    let line_at = msg[from..].find("\"line\":")? + from + 7;
-    let line = msg[line_at..]
-        .trim_start()
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()?;
-    Some((path, line))
+    let Json::Text(uri) = uri else { return None };
+    let Json::Number(line) = range.get("start")?.get("line")? else {
+        return None;
+    };
+    Some((from_uri(uri)?, *line as u32))
 }
 
 impl Conn {
@@ -423,6 +566,29 @@ mod tests {
         assert_eq!(
             response_id(r#"{"jsonrpc":"2.0","id":12,"result":null}"#),
             Some(12)
+        );
+        // clangd's answer to initialize names "method" as a token type, and nests an "id" of its own
+        assert_eq!(
+            response_id(
+                r#"{"id":1,"jsonrpc":"2.0","result":{"legend":{"tokenTypes":["variable","method"]},"x":{"method":"y","id":7},"s":"a \"method\": b"}}"#
+            ),
+            Some(1)
+        );
+        // and it sorts its keys: range before uri, end before start
+        let sorted = r#"{"id":2,"jsonrpc":"2.0","result":[{"range":{"end":{"character":7,"line":3},"start":{"character":4,"line":0}},"uri":"file:///r/a.c"}]}"#;
+        assert_eq!(first_location(sorted), Some((PathBuf::from("/r/a.c"), 0)));
+        assert_eq!(
+            Json::parse(r#"{"a":[1,-2.5e1,true,null,"\u00e9\n"]}"#),
+            Some(Json::Object(vec![(
+                "a".into(),
+                Json::List(vec![
+                    Json::Number(1.0),
+                    Json::Number(-25.0),
+                    Json::Bool(true),
+                    Json::Null,
+                    Json::Text("é\n".into())
+                ])
+            )]))
         );
         assert_eq!(
             response_id(

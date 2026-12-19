@@ -295,6 +295,8 @@ fn file_tile(app: &mut App, w: &World, p: &mut Paint, cam: &Cam, lod: &Lod, v: &
         Some(Node::Sym(s)) => s,
         _ => NONE,
     };
+    // where the last block name was set (its left edge and its bottom), so a nested name never lands on its parent's
+    let mut named = (f32::MIN, f32::MIN);
     for s in w.index.file_syms(file) {
         let sym = &w.index.syms[s as usize];
         if sym.b < line0 || sym.a > line1 || sym.depth > deep as u8 {
@@ -347,8 +349,10 @@ fn file_tile(app: &mut App, w: &World, p: &mut Paint, cam: &Cam, lod: &Lod, v: &
             }
             // the name on the block, until the text itself can be read
             let fade = a * (1.0 - lod.text);
-            if first && fade > 0.02 && b.h >= 9.0 && b.w > 40.0 {
-                let size = (lh * 2.4).clamp(8.0, 11.5).min(b.h - 1.0);
+            let size = (lh * 2.4).clamp(8.0, 11.5).min(b.h - 1.0);
+            let clear = (b.x - named.0).abs() > 1.0 || b.y >= named.1;
+            if first && fade > 0.02 && b.h >= 9.0 && b.w > 40.0 && clear {
+                named = (b.x, b.y + size * 1.3);
                 text_in(
                     p,
                     b.x + 6.0,
@@ -726,11 +730,17 @@ fn paint_world(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
         let (out_files, in_files) = (rel.out_files, rel.in_files);
         let (depth, dir) = (app.dep_depth, app.dep_dir);
         let (x0, y) = (r.x + 12.0, r.y + 10.0);
-        fill(
-            p,
-            rect(x0 - 6.0, y - 4.0, 560.0f32.min(r.w - 12.0), 31.0),
-            ca(pal.bg, 0.92),
+        // measured as it is drawn; the ground behind it uses the last measure. A narrow map breaks it into two rows.
+        let two_rows = r.w < 540.0;
+        let ground = rect(
+            x0 - 6.0,
+            y - 4.0,
+            app.legend_w.min(r.w - 12.0),
+            if two_rows { 59.0 } else { 31.0 },
         );
+        fill(p, ground, ca(pal.bg, 0.92));
+        app.hit(ground, Act::Block);
+        let mut widest = 0.0f32;
         let mut x = x0;
         fill(p, rect(x, y + 7.0, 9.0, 9.0), c(pal.out));
         x += 14.0;
@@ -752,6 +762,12 @@ fn paint_world(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
             c(pal.text),
             txt!("used by {in_files}").as_str(),
         ) + 16.0;
+        let mut y = y;
+        if two_rows {
+            widest = x - x0;
+            x = x0 - 4.0;
+            y += 28.0;
+        }
         for (label, d) in [
             ("both", Direction::Both),
             ("uses", Direction::Out),
@@ -771,6 +787,11 @@ fn paint_world(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
                 depth == d,
                 Act::DepDepth(d),
             );
+        }
+        let measured = widest.max(x - x0) + 10.0;
+        if (measured - app.legend_w).abs() > 0.5 {
+            app.legend_w = measured;
+            app.dirty = true;
         }
     }
 

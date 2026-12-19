@@ -53,7 +53,7 @@ fn entries(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
                     fill(p, line, ca(pal.text, 0.05));
                 }
                 let sym = &w.index.syms[e.sym as usize];
-                text_in(
+                let used = text_in(
                     p,
                     x,
                     y + 3.5,
@@ -61,6 +61,22 @@ fn entries(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
                     mono(12.0, if current { 600 } else { 400 }),
                     c(if current { pal.text } else { pal.dim }),
                     sym.short(),
+                );
+                // six programs called main are told apart by where they live
+                let path = w.index.files[sym.file as usize].path.as_str();
+                let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let home = dir
+                    .rsplit('/')
+                    .find(|part| !matches!(*part, "src" | "bin"))
+                    .unwrap_or(dir);
+                text_in(
+                    p,
+                    x + used + 8.0,
+                    y + 4.5,
+                    r.w - 64.0 - used - 8.0,
+                    ui(11.0, 400),
+                    c(pal.faint),
+                    home,
                 );
                 text_right(
                     p,
@@ -139,7 +155,7 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
     let chart = &flow.chart;
     let cols = flow.levels.cols.len();
     // columns share the panel when they fit, and scroll sideways when they do not
-    let col_w = ((area.w - LABEL_W - 26.0) / cols.max(1) as f32).clamp(118.0, 180.0);
+    let col_w = ((area.w - LABEL_W - 26.0) / cols.max(1) as f32).clamp(104.0, 180.0);
     let sel = match app.sel {
         Some(Node::Sym(s)) => s,
         _ => NONE,
@@ -241,7 +257,7 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
             LABEL_W - 16.0,
             ui(10.5, 400),
             c(pal.faint),
-            txt!("{} fns", row.count).as_str(),
+            txt!("{} fn{}", row.count, draw::s(row.count as usize)).as_str(),
         );
         for (ci, cell) in row.cells.iter().enumerate() {
             if cell.is_empty() {
@@ -363,8 +379,14 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
             .as_str(),
         );
         let mut x = ox + 17.0 + used;
+        let mut last = "";
         for &h in flow.levels.hubs.iter().take(8) {
             let name = w.index.syms[h as usize].short();
+            // two helpers of one name read as a mistake; the first stands for both
+            if name == last {
+                continue;
+            }
+            last = name;
             if x + name.len() as f32 * 7.0 > area.x + area.w - 10.0 {
                 break;
             }
@@ -409,9 +431,11 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
         ui(12.0, 400),
         c(pal.dim),
         txt!(
-            "{} functions in {} districts",
+            "{} function{} in {} district{}",
             flow.levels.total(),
-            chart.units
+            draw::s(flow.levels.total() as usize),
+            chart.units,
+            draw::s(chart.units as usize)
         )
         .as_str(),
     );

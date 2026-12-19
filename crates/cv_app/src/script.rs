@@ -200,8 +200,13 @@ impl Script {
                 .screenshot(window, ui)
                 .map_err(|e| format!("{e:?}"))?;
             std::fs::write(path, cv_core::png::encode(w, h, &px)).map_err(|e| e.to_string())?;
+            let counted = if crate::COUNTING {
+                format!("{allocs} allocations")
+            } else {
+                "allocations not counted".to_string()
+            };
             println!(
-                "{path} {w}x{h} frame {build_ms:.2} ms, {allocs} allocations, opened {:.0} ms, first map frame {:.0} ms",
+                "{path} {w}x{h} frame {build_ms:.2} ms, {counted}, opened {:.0} ms, first map frame {:.0} ms",
                 app.opened_ms, app.first_frame_ms
             );
         }
@@ -281,6 +286,11 @@ impl Script {
                     .map(|s| s.2)
                     .max()
                     .unwrap_or(0);
+                if !crate::COUNTING {
+                    println!(
+                        "(this build does not count allocations: the counts below are not measurements; build with --features counting)"
+                    );
+                }
                 println!(
                     "{name}: present median {:.2} ms, p95 {:.2} ms, max {:.2} ms, allocations after warm-up max {da}",
                     d[d.len() / 2],

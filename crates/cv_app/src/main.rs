@@ -20,49 +20,14 @@ use std::rc::Rc;
 use std::sync::mpsc::channel;
 use std::time::Instant;
 
-/// Counts heap allocations made on the window thread, so "no allocation per frame" is measured, not assumed.
-#[allow(unsafe_code)]
-mod counting {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    pub struct Counting;
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    thread_local! { static WINDOW_THREAD: Cell<bool> = const { Cell::new(false) }; }
-
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            if WINDOW_THREAD.try_with(Cell::get).unwrap_or(false) {
-                COUNT.fetch_add(1, Ordering::Relaxed);
-            }
-            unsafe { System.alloc(layout) }
-        }
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
-        }
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-            if WINDOW_THREAD.try_with(Cell::get).unwrap_or(false) {
-                COUNT.fetch_add(1, Ordering::Relaxed);
-            }
-            unsafe { System.realloc(ptr, layout, size) }
-        }
-    }
-
-    pub fn this_is_the_window_thread() {
-        WINDOW_THREAD.with(|w| w.set(true));
-    }
-    pub fn count() -> u64 {
-        COUNT.load(Ordering::Relaxed)
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: counting::Counting = counting::Counting;
-
+/// Heap allocations made on this thread so far, in the app and inside libpxui, so "no allocation per frame" is measured rather than
+/// assumed. Counted only in a build with the `counting` feature (pxui's counting allocator on both sides of the library boundary).
 pub fn allocations() -> u64 {
-    counting::count()
+    mem_sys::local_alloc_count()
 }
+
+/// Whether this build counts allocations. When it does not, nothing in the app prints or shows a count.
+pub const COUNTING: bool = mem_sys::COUNTING;
 
 fn wake() {
     pxui_sdl::wake();
@@ -243,7 +208,9 @@ fn main() {
 fn run() -> Result<(), String> {
     let started = Instant::now();
     let args = args();
-    counting::this_is_the_window_thread();
+    mem_sys::set_peer(pxui::library_counter);
+    // the per-thread counters are off until the first reset
+    mem_sys::local_reset();
     let err = |e: pxui::Error| format!("{e:?}");
     let headless = args.shot.is_some() || args.bench;
 

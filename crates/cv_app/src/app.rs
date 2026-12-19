@@ -233,6 +233,8 @@ pub struct App {
     pub animating: bool,
     pub tree_stack: Vec<(Node, u16)>,
     pub top_right_w: f32,
+    /// The width of the map's legend as last drawn.
+    pub legend_w: f32,
     /// Region paints so far: the benchmark checks that frames it times really drew.
     pub paints: u64,
     pub draw_ms: f32,
@@ -322,6 +324,7 @@ impl App {
             animating: false,
             tree_stack: Vec::with_capacity(256),
             top_right_w: 640.0,
+            legend_w: 480.0,
             paints: 0,
             draw_ms: 0.0,
             draw_allocs: 0,

@@ -176,7 +176,10 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
                     c(pal.faint),
                     sym.kind.name(),
                 );
-                let kind_w = sym.kind.name().len() as f32 * 6.2 + 10.0;
+                // one column for the kind, so the names line up; "impl impl Paint" says it once
+                let kind_w = 46.0;
+                let name = sym.short();
+                let name = name.strip_prefix("impl ").unwrap_or(name);
                 text_in(
                     p,
                     x + kind_w,
@@ -184,7 +187,7 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
                     room - kind_w + 14.0,
                     mono(12.0, if current { 600 } else { 400 }),
                     c(if current { pal.text } else { pal.dim }),
-                    sym.short(),
+                    name,
                 );
                 app.hit(line, Act::Select(row.node));
             }
@@ -247,9 +250,11 @@ fn route(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
         ui(12.5, 400),
         c(pal.dim),
         txt!(
-            "in {} files, {} districts",
+            "in {} file{}, {} district{}",
             change.files.len(),
-            change.districts
+            draw::s(change.files.len()),
+            change.districts,
+            draw::s(change.districts as usize)
         )
         .as_str(),
     );

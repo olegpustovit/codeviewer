@@ -12,9 +12,15 @@ path = "src/main.rs"
 cv_core = { path = "../cv_core" }
 cv_index = { path = "../cv_index" }
 input = { path = "../../pxui/crates/open/input" }
-pxui = { path = "../../pxui/crates/public/pxui", features = ["static"] }
-pxui_host = { path = "../../pxui/crates/host/pxui_host", features = ["static"] }
+pxui = { path = "../../pxui/crates/public/pxui" }
+pxui_host = { path = "../../pxui/crates/host/pxui_host" }
 pxui_sdl = { path = "../../pxui/crates/open/pxui_sdl" }
+mem_sys = { path = "../../pxui/crates/open/mem_sys" }
+
+[features]
+# Counts heap allocations (pxui's counting allocator, here and inside a counting libpxui) so the tests and --bench can
+# assert on them. Off in a normal build: the allocator is then the system's, untouched.
+counting = ["mem_sys/counting"]
 
 [lints]
 workspace = true

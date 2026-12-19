@@ -172,10 +172,14 @@ fn window_selection_is_drawn_in_every_panel() {
         "keywords are coloured in the source panel"
     );
     assert!(img.count(TREE, (17, 18, 22), 40) > 200, "the tree has text");
-    assert!(
-        stdout.contains(", 0 allocations"),
-        "a settled frame allocates nothing: {stdout}"
-    );
+    if cfg!(feature = "counting") {
+        assert!(
+            stdout.contains(", 0 allocations"),
+            "a settled frame allocates nothing: {stdout}"
+        );
+    } else {
+        assert!(stdout.contains("allocations not counted"), "{stdout}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

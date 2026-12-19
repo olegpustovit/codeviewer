@@ -85,6 +85,11 @@ pub fn text(p: &mut Paint, x: f32, y: f32, t: Type, color: Rgba, s: &str) -> f32
     }
 }
 
+/// "s" unless there is exactly one.
+pub fn s(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
 /// Text cut with an ellipsis to a width; returns the width used.
 pub fn text_in(p: &mut Paint, x: f32, y: f32, w: f32, t: Type, color: Rgba, s: &str) -> f32 {
     if s.is_empty() || w < 4.0 {
