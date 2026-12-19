@@ -101,13 +101,84 @@ pub fn parse_history(log: &str, now: u64, map: &mut HashMap<String, (u32, u32, u
     }
 }
 
+/// A revision name short enough to copy around: a commit hash or a branch name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct Rev {
+    len: u8,
+    bytes: [u8; 63],
+}
+
+impl Rev {
+    /// None for names git could read as an option, names with characters outside what refs use, and long names.
+    pub fn new(name: &str) -> Option<Rev> {
+        let ok = |b: u8| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'~' | b'^')
+        };
+        if name.is_empty() || name.len() > 63 || name.starts_with('-') || !name.bytes().all(ok) {
+            return None;
+        }
+        let mut bytes = [0u8; 63];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Some(Rev {
+            len: name.len() as u8,
+            bytes,
+        })
+    }
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("")
+    }
+}
+
 /// A change set to review.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Change {
     /// Uncommitted work: the working tree against HEAD, untracked files included.
     Working,
+    /// What is staged: the index against HEAD.
+    Staged,
+    /// What is not staged yet: the working tree against the index, untracked files included.
+    Unstaged,
     /// The last n commits.
     Commits(u32),
+    /// Everything after a commit, up to HEAD.
+    Since(Rev),
+    /// One commit alone. Its lines are placed on today's files, so they can sit a little off when the file
+    /// changed again later.
+    Only(Rev),
+    /// This branch against another: everything since the two parted.
+    Branch(Rev),
+}
+
+impl Change {
+    /// A line of text that names the change set, and reads back with 'decode'.
+    pub fn encode(&self) -> String {
+        match self {
+            Change::Working => "working".into(),
+            Change::Staged => "staged".into(),
+            Change::Unstaged => "unstaged".into(),
+            Change::Commits(n) => format!("commits {n}"),
+            Change::Since(r) => format!("since {}", r.as_str()),
+            Change::Only(r) => format!("only {}", r.as_str()),
+            Change::Branch(r) => format!("branch {}", r.as_str()),
+        }
+    }
+    pub fn decode(text: &str) -> Option<Change> {
+        let (kind, arg) = text.split_once(' ').unwrap_or((text, ""));
+        Some(match kind {
+            "working" => Change::Working,
+            "staged" => Change::Staged,
+            "unstaged" => Change::Unstaged,
+            "commits" => Change::Commits(arg.parse().ok()?),
+            "since" => Change::Since(Rev::new(arg)?),
+            "only" => Change::Only(Rev::new(arg)?),
+            "branch" => Change::Branch(Rev::new(arg)?),
+            _ => return None,
+        })
+    }
+    /// Whether the change set moves when files are edited or staged, so a live view must read it again.
+    pub fn live(&self) -> bool {
+        matches!(self, Change::Working | Change::Staged | Change::Unstaged)
+    }
 }
 
 /// One commit of a change set, newest first.
@@ -127,10 +198,134 @@ pub struct Diff {
     pub untracked: Vec<String>,
 }
 
+/// What a review can start from: recent commits and the other branches.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Refs {
+    pub branch: String,
+    pub commits: Vec<Commit>,
+    /// Other local branches and the remote's default, each with how many commits this branch has that it lacks.
+    pub branches: Vec<(String, u32)>,
+}
+
+/// The repository's own directory (.git, or where a worktree's .git file points).
+pub fn git_dir(root: &Path) -> Option<std::path::PathBuf> {
+    let dir = git_text(root, &["rev-parse", "--absolute-git-dir"]).filter(|d| !d.is_empty())?;
+    Some(std::path::PathBuf::from(dir))
+}
+
 pub fn commit_count(root: &Path) -> u32 {
     git_text(root, &["rev-list", "--count", "HEAD"])
         .and_then(|s| s.parse().ok())
         .unwrap_or(0)
+}
+
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+fn commits(root: &Path, range: &[&str]) -> Vec<Commit> {
+    let log = git_text(
+        root,
+        &[&["log", "--format=%h%x01%s%x01%an%x01%ct"], range].concat(),
+    )
+    .unwrap_or_default();
+    log.lines()
+        .filter_map(|l| {
+            let mut p = l.split('\u{1}');
+            Some(Commit {
+                hash: p.next()?.to_string(),
+                subject: p.next()?.to_string(),
+                author: p.next()?.to_string(),
+                time: p.next()?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+fn untracked(root: &Path) -> Vec<String> {
+    git(root, &["ls-files", "-z", "--others", "--exclude-standard"])
+        .unwrap_or_default()
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| std::str::from_utf8(p).ok().map(str::to_string))
+        .collect()
+}
+
+/// The full hash a name stands for, when it names a commit.
+fn commit_of(root: &Path, name: &str) -> Option<String> {
+    git_text(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            "--end-of-options",
+            &format!("{name}^{{commit}}"),
+        ],
+    )
+    .filter(|s| !s.is_empty())
+}
+
+pub fn refs(root: &Path) -> Refs {
+    let branch = git_text(root, &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
+    let mut names: Vec<String> = git_text(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "--sort=-committerdate",
+            "refs/heads",
+        ],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter(|b| *b != branch)
+    .take(12)
+    .map(str::to_string)
+    .collect();
+    if let Some(default) = git_text(
+        root,
+        &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+    )
+    .filter(|d| !d.is_empty())
+    {
+        names.insert(0, default);
+    }
+    if !branch.is_empty()
+        && let Some(up) = git_text(
+            root,
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "-q",
+                &format!("{branch}@{{upstream}}"),
+            ],
+        )
+        .filter(|u| !u.is_empty() && !names.contains(u))
+    {
+        names.insert(0, up);
+    }
+    let branches = names
+        .into_iter()
+        .filter(|n| Rev::new(n).is_some())
+        .filter_map(|n| {
+            let ahead = git_text(
+                root,
+                &[
+                    "rev-list",
+                    "--count",
+                    "--end-of-options",
+                    &format!("{n}..HEAD"),
+                ],
+            )?
+            .parse()
+            .ok()?;
+            Some((n, ahead))
+        })
+        .collect();
+    Refs {
+        branch,
+        commits: commits(root, &["-n", "40"]),
+        branches,
+    }
 }
 
 pub fn diff(root: &Path, change: Change) -> Option<Diff> {
@@ -143,68 +338,117 @@ pub fn diff(root: &Path, change: Change) -> Option<Diff> {
         "--no-renames",
         "--unified=0",
     ];
-    match change {
-        Change::Working => {
-            let text =
-                String::from_utf8_lossy(&git(root, &[&base[..], &["HEAD"]].concat())?).into_owned();
-            let untracked = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])
-                .unwrap_or_default();
-            let untracked = untracked
-                .split(|b| *b == 0)
-                .filter(|p| !p.is_empty())
-                .filter_map(|p| std::str::from_utf8(p).ok().map(str::to_string))
-                .collect();
-            Some(Diff {
-                text,
-                commits: Vec::new(),
-                untracked,
-            })
-        }
+    let run = |more: &[&str]| -> Option<String> {
+        Some(String::from_utf8_lossy(&git(root, &[&base[..], more].concat())?).into_owned())
+    };
+    Some(match change {
+        Change::Working => Diff {
+            text: run(&["HEAD"])?,
+            commits: Vec::new(),
+            untracked: untracked(root),
+        },
+        Change::Staged => Diff {
+            text: run(&["--cached", "HEAD"])?,
+            commits: Vec::new(),
+            untracked: Vec::new(),
+        },
+        Change::Unstaged => Diff {
+            text: run(&[])?,
+            commits: Vec::new(),
+            untracked: untracked(root),
+        },
         Change::Commits(n) => {
             let n = n.clamp(1, commit_count(root).max(1));
             // the tree before the oldest of the n commits; the empty tree when that is the first commit
-            let from = git_text(root, &["rev-parse", "--verify", "-q", &format!("HEAD~{n}")])
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string());
-            let text = String::from_utf8_lossy(&git(
-                root,
-                &[&base[..], &[from.as_str(), "HEAD"]].concat(),
-            )?)
-            .into_owned();
-            let log = git_text(
-                root,
-                &[
-                    "log",
-                    "-n",
-                    &n.to_string(),
-                    "--format=%h%x01%s%x01%an%x01%ct",
-                ],
-            )
-            .unwrap_or_default();
-            let commits = log
-                .lines()
-                .filter_map(|l| {
-                    let mut p = l.split('\u{1}');
-                    Some(Commit {
-                        hash: p.next()?.to_string(),
-                        subject: p.next()?.to_string(),
-                        author: p.next()?.to_string(),
-                        time: p.next()?.parse().ok()?,
-                    })
-                })
-                .collect();
-            Some(Diff {
-                text,
-                commits,
+            let from =
+                commit_of(root, &format!("HEAD~{n}")).unwrap_or_else(|| EMPTY_TREE.to_string());
+            Diff {
+                text: run(&[from.as_str(), "HEAD"])?,
+                commits: commits(root, &["-n", &n.to_string()]),
                 untracked: Vec::new(),
-            })
+            }
         }
-    }
+        Change::Since(rev) => {
+            // "abc~1" for the first commit of all has no parent: everything since the empty tree
+            let from = match commit_of(root, rev.as_str()) {
+                Some(from) => from,
+                None => {
+                    let child = rev.as_str().strip_suffix("~1")?;
+                    commit_of(root, child)?;
+                    EMPTY_TREE.to_string()
+                }
+            };
+            Diff {
+                text: run(&[from.as_str(), "HEAD"])?,
+                commits: if from == EMPTY_TREE {
+                    commits(root, &["-n", "200"])
+                } else {
+                    commits(root, &["-n", "200", &format!("{from}..HEAD")])
+                },
+                untracked: Vec::new(),
+            }
+        }
+        Change::Only(rev) => {
+            let to = commit_of(root, rev.as_str())?;
+            let from =
+                commit_of(root, &format!("{to}~1")).unwrap_or_else(|| EMPTY_TREE.to_string());
+            Diff {
+                text: run(&[from.as_str(), to.as_str()])?,
+                commits: commits(root, &["-n", "1", to.as_str()]),
+                untracked: Vec::new(),
+            }
+        }
+        Change::Branch(rev) => {
+            let other = commit_of(root, rev.as_str())?;
+            let from = git_text(root, &["merge-base", other.as_str(), "HEAD"])
+                .filter(|s| !s.is_empty())?;
+            Diff {
+                text: run(&[from.as_str(), "HEAD"])?,
+                commits: commits(root, &["-n", "200", &format!("{from}..HEAD")]),
+                untracked: Vec::new(),
+            }
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revisions_refuse_what_git_could_misread() {
+        assert_eq!(Rev::new("origin/main").unwrap().as_str(), "origin/main");
+        assert_eq!(Rev::new("a1b2c3d~2").unwrap().as_str(), "a1b2c3d~2");
+        for bad in [
+            "",
+            "-n",
+            "--output=x",
+            "a b",
+            "a;b",
+            "x$(y)",
+            &"z".repeat(64),
+        ] {
+            assert_eq!(Rev::new(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn change_sets_read_back_from_their_names() {
+        let rev = Rev::new("feature/x").unwrap();
+        for c in [
+            Change::Working,
+            Change::Staged,
+            Change::Unstaged,
+            Change::Commits(3),
+            Change::Since(rev),
+            Change::Only(rev),
+            Change::Branch(rev),
+        ] {
+            assert_eq!(Change::decode(&c.encode()), Some(c));
+        }
+        assert_eq!(Change::decode("branch -x"), None);
+        assert_eq!(Change::decode("nonsense"), None);
+    }
 
     #[test]
     fn history_counts_commits_per_path() {

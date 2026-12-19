@@ -49,5 +49,17 @@ fn clangd_starts_and_answers_a_definition() {
         Some((file.clone(), 0))
     );
     assert_eq!((after.asked, after.answered), (1, 1));
+    assert!(after.serves(Lang::C) && !after.serves(Lang::Rust));
+
+    // every use of add, asked at its definition (zero-based line 0, character 4): the call on the second line
+    let uses = servers.references(&file, Lang::C, 0, 4);
+    assert_eq!(
+        uses.map(|u| u
+            .into_iter()
+            .map(|(path, line)| (path.canonicalize().unwrap(), line))
+            .collect::<Vec<_>>()),
+        Some(vec![(file.clone(), 1)])
+    );
+    assert_eq!(servers.name_of(Lang::C), "clangd");
     let _ = std::fs::remove_dir_all(&dir);
 }

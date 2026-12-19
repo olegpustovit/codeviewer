@@ -1,5 +1,6 @@
 //! Optional language-server enrichment: finds servers on PATH, starts one on demand, and asks it for a
 //! definition. The browser is complete without any of this; what is reported here is only what happened.
+use crate::json::Json;
 use cv_core::model::Lang;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,9 +26,17 @@ pub struct Server {
     pub languages: &'static str,
     pub path: Option<PathBuf>,
     pub state: State,
-    /// Definition requests sent and answered with a location.
+    /// Requests sent and answered with a location.
     pub asked: u32,
     pub answered: u32,
+    pub langs: &'static [Lang],
+}
+
+impl Server {
+    /// Whether the server is running and speaks this language.
+    pub fn serves(&self, lang: Lang) -> bool {
+        matches!(self.state, State::Answered(_)) && self.langs.contains(&lang)
+    }
 }
 
 struct Conn {
@@ -149,152 +158,6 @@ fn from_uri(u: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(bytes).ok()?))
 }
 
-/// A JSON value, read just far enough to answer two questions about a server's message: is it the reply to a request,
-/// and where does it point. Servers order keys as they please (clangd sorts them, so "range" comes before "uri" and
-/// "end" before "start") and their capabilities contain every protocol word, so the text cannot be searched instead.
-#[derive(Debug, PartialEq)]
-enum Json {
-    Null,
-    Bool(bool),
-    Number(f64),
-    Text(String),
-    List(Vec<Json>),
-    Object(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn parse(text: &str) -> Option<Json> {
-        let mut at = 0;
-        let value = Json::value(text.as_bytes(), &mut at, 0)?;
-        Some(value)
-    }
-
-    fn get(&self, key: &str) -> Option<&Json> {
-        match self {
-            Json::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-
-    fn space(b: &[u8], at: &mut usize) {
-        while *at < b.len() && b[*at].is_ascii_whitespace() {
-            *at += 1;
-        }
-    }
-
-    fn value(b: &[u8], at: &mut usize, depth: u32) -> Option<Json> {
-        if depth > 200 {
-            return None;
-        }
-        Json::space(b, at);
-        match *b.get(*at)? {
-            b'{' => {
-                *at += 1;
-                let mut pairs = Vec::new();
-                loop {
-                    Json::space(b, at);
-                    match *b.get(*at)? {
-                        b'}' => {
-                            *at += 1;
-                            return Some(Json::Object(pairs));
-                        }
-                        b',' => *at += 1,
-                        _ => {
-                            let key = Json::string(b, at)?;
-                            Json::space(b, at);
-                            if *b.get(*at)? != b':' {
-                                return None;
-                            }
-                            *at += 1;
-                            pairs.push((key, Json::value(b, at, depth + 1)?));
-                        }
-                    }
-                }
-            }
-            b'[' => {
-                *at += 1;
-                let mut items = Vec::new();
-                loop {
-                    Json::space(b, at);
-                    match *b.get(*at)? {
-                        b']' => {
-                            *at += 1;
-                            return Some(Json::List(items));
-                        }
-                        b',' => *at += 1,
-                        _ => items.push(Json::value(b, at, depth + 1)?),
-                    }
-                }
-            }
-            b'"' => Json::string(b, at).map(Json::Text),
-            b't' if b[*at..].starts_with(b"true") => {
-                *at += 4;
-                Some(Json::Bool(true))
-            }
-            b'f' if b[*at..].starts_with(b"false") => {
-                *at += 5;
-                Some(Json::Bool(false))
-            }
-            b'n' if b[*at..].starts_with(b"null") => {
-                *at += 4;
-                Some(Json::Null)
-            }
-            _ => {
-                let start = *at;
-                while *at < b.len()
-                    && matches!(b[*at], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-                {
-                    *at += 1;
-                }
-                std::str::from_utf8(&b[start..*at])
-                    .ok()?
-                    .parse()
-                    .ok()
-                    .map(Json::Number)
-            }
-        }
-    }
-
-    fn string(b: &[u8], at: &mut usize) -> Option<String> {
-        if *b.get(*at)? != b'"' {
-            return None;
-        }
-        *at += 1;
-        let mut out = Vec::new();
-        loop {
-            match *b.get(*at)? {
-                b'"' => {
-                    *at += 1;
-                    return String::from_utf8(out).ok();
-                }
-                b'\\' => {
-                    let escaped = *b.get(*at + 1)?;
-                    *at += 2;
-                    let ch = match escaped {
-                        b'n' => '\n',
-                        b't' => '\t',
-                        b'r' => '\r',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'u' => {
-                            let hex = std::str::from_utf8(b.get(*at..*at + 4)?).ok()?;
-                            *at += 4;
-                            // a lone surrogate half has no character; paths and names here do not need the pair
-                            char::from_u32(u32::from_str_radix(hex, 16).ok()?).unwrap_or('\u{fffd}')
-                        }
-                        other => other as char,
-                    };
-                    out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
-                }
-                byte => {
-                    out.push(byte);
-                    *at += 1;
-                }
-            }
-        }
-    }
-}
-
 /// The id of a JSON-RPC response, if the message is one: it has an id and no method.
 fn response_id(msg: &str) -> Option<u32> {
     let json = Json::parse(msg)?;
@@ -330,6 +193,27 @@ pub fn first_location(msg: &str) -> Option<(PathBuf, u32)> {
         return None;
     };
     Some((from_uri(uri)?, *line as u32))
+}
+
+/// Every place a references reply lists: (file, zero-based line), in the server's order.
+pub fn all_locations(msg: &str) -> Vec<(PathBuf, u32)> {
+    let Some(json) = Json::parse(msg) else {
+        return Vec::new();
+    };
+    let Some(result) = json.get("result") else {
+        return Vec::new();
+    };
+    result
+        .as_list()
+        .iter()
+        .filter_map(|place| {
+            let uri = place.get("uri")?.as_str()?;
+            let Json::Number(line) = place.get("range")?.get("start")?.get("line")? else {
+                return None;
+            };
+            Some((from_uri(uri)?, *line as u32))
+        })
+        .collect()
 }
 
 impl Conn {
@@ -418,6 +302,20 @@ impl Conn {
         line: u32,
         character: u32,
     ) -> Option<(PathBuf, u32)> {
+        let reply = self.ask(file, language_id, "definition", line, character, "")?;
+        first_location(&reply)
+    }
+
+    /// Opens the file with the server if it has not been, sends one position request and waits for its reply.
+    fn ask(
+        &mut self,
+        file: &Path,
+        language_id: &str,
+        method: &str,
+        line: u32,
+        character: u32,
+        extra: &str,
+    ) -> Option<String> {
         let u = json_str(&uri(file));
         if !self.opened.iter().any(|p| p == file) {
             let text = std::fs::read_to_string(file).ok()?;
@@ -431,11 +329,28 @@ impl Conn {
         self.next_id += 1;
         let id = self.next_id;
         let ask = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":{u}}},\"position\":{{\"line\":{line},\"character\":{character}}}}}}}"
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"textDocument/{method}\",\"params\":{{\"textDocument\":{{\"uri\":{u}}},\"position\":{{\"line\":{line},\"character\":{character}}}{extra}}}}}"
         );
         send(&mut self.stdin, &ask).ok()?;
-        let reply = self.wait(id, Duration::from_secs(8))?;
-        first_location(&reply)
+        self.wait(id, Duration::from_secs(8))
+    }
+
+    fn references(
+        &mut self,
+        file: &Path,
+        language_id: &str,
+        line: u32,
+        character: u32,
+    ) -> Option<Vec<(PathBuf, u32)>> {
+        let reply = self.ask(
+            file,
+            language_id,
+            "references",
+            line,
+            character,
+            ",\"context\":{\"includeDeclaration\":false}",
+        )?;
+        Some(all_locations(&reply))
     }
 }
 
@@ -474,6 +389,7 @@ impl Servers {
                         state,
                         asked: 0,
                         answered: 0,
+                        langs,
                     },
                     args,
                     langs,
@@ -540,6 +456,38 @@ impl Servers {
             slot.server.answered += 1;
         }
         found
+    }
+
+    /// Asks the language's server for every use of the name at a zero-based position: (file, zero-based line) each.
+    /// None when no server answered; an empty list when it answered that there are none.
+    pub fn references(
+        &mut self,
+        file: &Path,
+        lang: Lang,
+        line: u32,
+        character: u32,
+    ) -> Option<Vec<(PathBuf, u32)>> {
+        if !self.start(lang) {
+            return None;
+        }
+        let slot = self.slots.iter_mut().find(|s| s.langs.contains(&lang))?;
+        slot.server.asked += 1;
+        let found = slot
+            .conn
+            .as_mut()?
+            .references(file, language_id(lang), line, character);
+        if found.as_ref().is_some_and(|f| !f.is_empty()) {
+            slot.server.answered += 1;
+        }
+        found
+    }
+
+    /// The name of the server that speaks a language, whether or not it runs.
+    pub fn name_of(&self, lang: Lang) -> &'static str {
+        self.slots
+            .iter()
+            .find(|s| s.langs.contains(&lang))
+            .map_or("", |s| s.server.name)
     }
 }
 

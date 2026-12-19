@@ -17,6 +17,8 @@ pub struct Script {
     bench_frame: usize,
     samples: Vec<(usize, f64, u64)>,
     draws: Vec<(usize, f64, u64)>,
+    /// The count of re-reads a step waits for, after it changed a file.
+    reread: u32,
 }
 
 fn find(app: &App, name: &str) -> Option<Node> {
@@ -48,11 +50,17 @@ impl Script {
             bench_frame: 0,
             samples: Vec::new(),
             draws: Vec::new(),
+            reread: 0,
         }
     }
 
     pub fn waiting(&self, app: &App) -> bool {
-        app.world.is_none() || !app.pending.is_empty() || app.change_waiting || !app.history_ready
+        app.world.is_none()
+            || !app.pending.is_empty()
+            || app.change_waiting
+            || !app.history_ready
+            || app.reindexes < self.reread
+            || (app.review_open && app.refs.is_none())
     }
 
     /// Runs the next steps once the app is ready for them.
@@ -61,7 +69,7 @@ impl Script {
             return;
         }
         while self.at < self.steps.len() {
-            if app.change_waiting || app.fly.is_some() {
+            if app.change_waiting || app.fly.is_some() || app.reindexes < self.reread {
                 return;
             }
             let step = self.steps[self.at].clone();
@@ -112,10 +120,28 @@ impl Script {
                 }
                 "review" => app.review(match arg {
                     "working" => git::Change::Working,
-                    n => git::Change::Commits(n.parse().unwrap_or(1)),
+                    n => match n.parse() {
+                        Ok(n) => git::Change::Commits(n),
+                        // the forms the app saves: 'staged', 'unstaged', 'branch main', 'since v1', 'only abc123'
+                        Err(_) => git::Change::decode(n).unwrap_or(git::Change::Working),
+                    },
                 }),
+                "append" => {
+                    // 'append:path:text' adds a line to a file of the repository and waits for it to be read again
+                    if let (Some((path, text)), Some(w)) = (arg.split_once(':'), app.world.as_ref())
+                    {
+                        let full = w.root.join(path);
+                        let mut old = std::fs::read_to_string(&full).unwrap_or_default();
+                        old.push_str(text);
+                        old.push('\n');
+                        if std::fs::write(&full, old).is_ok() {
+                            self.reread = app.reindexes + 1;
+                        }
+                    }
+                }
                 "stop" => app.go_stop(arg.parse().unwrap_or(0)),
                 "project" => app.project_open = true,
+                "ranges" => app.perform(crate::app::Act::ReviewPick),
                 "notes" => app.notes_open = true,
                 "comment" => app.comment_mode = true,
                 "note" => {
@@ -205,6 +231,12 @@ impl Script {
             } else {
                 "allocations not counted".to_string()
             };
+            if let (Some(sel), Some(world)) = (app.sel, app.world.as_ref()) {
+                println!("selected {}", crate::saved::key_of(&world.index, sel));
+            }
+            if let Some(world) = app.world.as_ref() {
+                println!("symbols {}", world.index.syms.len());
+            }
             println!(
                 "{path} {w}x{h} frame {build_ms:.2} ms, {counted}, opened {:.0} ms, first map frame {:.0} ms",
                 app.opened_ms, app.first_frame_ms

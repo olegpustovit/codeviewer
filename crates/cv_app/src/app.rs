@@ -1,6 +1,7 @@
 //! The state of the window and everything input does to it. Drawing lives in the panel modules; they read this
 //! state and leave behind hit rectangles, which the next frame's input is tested against.
 use crate::draw::inside;
+use crate::saved::{self, Saved};
 use crate::world::{DiffResult, Job, Msg, World};
 use cv_core::color::Palette;
 use cv_core::flow::{self, Chart, Group, Levels, Start};
@@ -12,6 +13,7 @@ use cv_core::notes::Notes;
 use cv_core::review::Change;
 use cv_core::search::Hit as Found;
 use cv_core::syntax::Source;
+use cv_index::agents::Agents;
 use cv_index::git;
 use cv_index::lsp;
 use input::{Event, Key, MouseButton};
@@ -65,6 +67,8 @@ pub enum Act {
     NoteGo(u64),
     NotesCopy,
     Review(git::Change),
+    /// Opens the list of change sets a review can start from.
+    ReviewPick,
     Stop(usize),
     DepDepth(u8),
     DepDir(Direction),
@@ -242,6 +246,38 @@ pub struct App {
     /// Something changed without input (a worker message, a script step): the next frame must be built.
     pub dirty: bool,
     pub src_inserts: Vec<crate::source::Insert>,
+    // what is remembered
+    /// The state an earlier run saved, waiting for the repository to be read.
+    pub pending_state: Option<Saved>,
+    /// Review stops marked seen, by name (see saved::stop_key).
+    pub seen_keys: Vec<String>,
+    /// Whether this window writes its state to disk (a real window does; a screenshot or benchmark run does not).
+    pub persist: bool,
+    pub saved_text: String,
+    pub save_check_at: f64,
+    /// The review stop to return to once a change set has been read again.
+    pub route_key: Option<String>,
+    // review ranges
+    pub review_open: bool,
+    pub refs: Option<Box<git::Refs>>,
+    // agents and what changed on disk
+    pub agents: Agents,
+    /// Files changed on disk since the window opened: path and when.
+    pub touched: Vec<(String, f64)>,
+    /// The same, and what agents reported, by file index of the current index: 1 changed on disk, 2 reported by an agent.
+    pub marks: HashMap<u32, u8>,
+    pub reindexed_at: f64,
+    /// How many times the repository was read again after a change on disk.
+    pub reindexes: u32,
+    // answers
+    /// A short line for the status bar and when it was said.
+    pub said: (String, f64),
+    pub def_fallback: Option<u32>,
+    /// Uses of a symbol being stepped through: where, which symbol, who answered.
+    pub uses: Vec<(Node, u32)>,
+    pub uses_pos: usize,
+    pub uses_wait: Option<u32>,
+    pub uses_by: &'static str,
 }
 
 impl App {
@@ -330,6 +366,25 @@ impl App {
             draw_allocs: 0,
             dirty: true,
             src_inserts: Vec::with_capacity(64),
+            pending_state: None,
+            seen_keys: Vec::new(),
+            persist: false,
+            saved_text: String::new(),
+            save_check_at: 0.0,
+            route_key: None,
+            review_open: false,
+            refs: None,
+            agents: Agents::default(),
+            touched: Vec::new(),
+            marks: HashMap::new(),
+            reindexed_at: -10.0,
+            reindexes: 0,
+            said: (String::new(), -10.0),
+            def_fallback: None,
+            uses: Vec::new(),
+            uses_pos: 0,
+            uses_wait: None,
+            uses_by: "",
         }
     }
 
@@ -364,7 +419,11 @@ impl App {
     }
 
     pub fn overlay_open(&self) -> bool {
-        self.jump_open || self.project_open || self.notes_open || self.draft.is_some()
+        self.jump_open
+            || self.project_open
+            || self.notes_open
+            || self.review_open
+            || self.draft.is_some()
     }
 
     /// Panel rectangles for a window size: the map takes what the others leave; without the map the last one does.
@@ -409,10 +468,22 @@ impl App {
         match msg {
             Msg::Stage(s) => self.stage = s,
             Msg::Failed(e) => self.failed = Some(e),
-            Msg::World(w) => {
-                let keep = self
-                    .sel
-                    .and_then(|n| self.world.clone().map(|old| (old.index.locate(n), n)));
+            Msg::World(w, refresh) => {
+                // a re-index keeps the view: everything is named, then found again in the new index
+                let saved = if refresh && self.world.is_some() {
+                    self.snapshot()
+                } else {
+                    self.pending_state.take()
+                };
+                let source_at = self.src_file.and_then(|f| {
+                    let old = self.world.as_ref()?;
+                    Some((
+                        old.index.files.get(f as usize)?.path.clone(),
+                        self.src_scroll,
+                    ))
+                });
+                self.route_key = self.current_stop_key();
+                let old = self.world.clone();
                 self.tree_open = vec![false; w.index.dirs.len()];
                 if let Some(first) = self.tree_open.first_mut() {
                     *first = true;
@@ -426,23 +497,83 @@ impl App {
                 self.change = None;
                 self.change_kind = None;
                 self.sel = None;
+                self.hover = None;
+                self.hover_fn = None;
+                self.src_file = None;
                 self.flow.root = NONE;
-                // a reindex keeps the selection when the same thing still exists
-                if let Some((path, node)) = keep {
-                    let w = self.world.clone().unwrap();
-                    let again = match node {
-                        Node::File(_) => w.index.file_by_path(&path).map(Node::File),
-                        Node::Dir(_) => w.index.dir_by_path(&path).map(Node::Dir),
-                        Node::Sym(_) => None,
-                    };
-                    if let Some(n) = again {
-                        self.select(Some(n), false, false);
-                    }
+                self.flow.levels = Levels::default();
+                self.flow.chart = Chart::default();
+                self.flow.chain.clear();
+                self.flow.expanded = None;
+                self.jump_hits.clear();
+                self.uses.clear();
+                self.uses_wait = None;
+                self.def_fallback = None;
+                // the history's places are renumbered too
+                let new = self.world.clone().unwrap();
+                match old {
+                    Some(old) if refresh => self.nav.remap(|place| {
+                        let again =
+                            |n: Node| saved::find(&new.index, &saved::key_of(&old.index, n));
+                        Some(Place {
+                            sel: match place.sel {
+                                Some(n) => Some(again(n)?),
+                                None => None,
+                            },
+                            panels: place.panels,
+                            flow_root: match again(Node::Sym(place.flow_root)) {
+                                Some(Node::Sym(s)) if place.flow_root != NONE => s,
+                                _ => NONE,
+                            },
+                        })
+                    }),
+                    _ => self.nav = History::new(200),
+                }
+                if let Some(s) = saved {
+                    self.apply(&s);
+                }
+                if let Some((path, scroll)) = source_at
+                    && self
+                        .src_file
+                        .is_some_and(|f| new.index.files[f as usize].path == path)
+                {
+                    self.src_scroll = scroll;
+                    self.src_goal = None;
+                    self.src_reveal = None;
                 }
                 if self.flow.root == NONE {
                     self.default_flow_root();
                 }
+                if refresh {
+                    self.reindexed_at = self.now;
+                    self.reindexes += 1;
+                }
+                self.index_marks();
             }
+            Msg::State(text) => self.pending_state = Some(Saved::decode(&text)),
+            Msg::Refs(r) => self.refs = Some(r),
+            Msg::Agents(a) => {
+                self.agents = *a;
+                self.index_marks();
+            }
+            Msg::Changed(files, git_moved) => {
+                for f in files {
+                    self.touched.retain(|(p, _)| *p != f);
+                    self.touched.push((f, self.now));
+                }
+                let extra = self.touched.len().saturating_sub(400);
+                self.touched.drain(..extra);
+                self.index_marks();
+                // a review of uncommitted work follows the files and the staging area
+                if let Some(kind) = self.change_kind
+                    && kind.live()
+                {
+                    let _ = git_moved;
+                    self.route_key = self.current_stop_key().or(self.route_key.take());
+                    let _ = self.jobs.send(Job::Diff(kind));
+                }
+            }
+            Msg::References(found, server) => self.receive_uses(found, server),
             Msg::History(map, commits) => {
                 if let Some(w) = self.world.as_mut().and_then(Rc::get_mut) {
                     cv_core::resolve::apply_history(&mut w.index, &map);
@@ -460,20 +591,24 @@ impl App {
             }
             Msg::Diff(d) => self.receive_diff(*d),
             Msg::Servers(s) => self.servers = s,
-            Msg::Definition(found) => {
-                if let (Some((path, line)), Some(w)) = (found, self.world.clone()) {
-                    let rel = path
-                        .strip_prefix(&w.root)
-                        .ok()
-                        .map(|p| p.to_string_lossy().replace('\\', "/"));
-                    if let Some(file) = rel.and_then(|p| w.index.file_by_path(&p)) {
-                        let node = w
-                            .index
-                            .sym_at_line(file, line + 1)
-                            .map_or(Node::File(file), Node::Sym);
+            Msg::Definition(found, server) => {
+                let fallback = self.def_fallback.take();
+                let place = found.and_then(|(path, line)| self.place_of(&path, line));
+                match (place, fallback) {
+                    (Some((node, line)), _) => {
                         self.select(Some(node), true, true);
-                        self.src_reveal = Some(line + 1);
+                        self.src_reveal = Some(line);
+                        self.say(format!("definition from {server}"));
                     }
+                    (None, Some(s)) => {
+                        self.select(Some(Node::Sym(s)), true, true);
+                        self.say(format!(
+                            "definition from the index ({server} had no answer inside this repository)"
+                        ));
+                    }
+                    (None, None) => self.say(format!(
+                        "no definition found: {server} had no answer inside this repository, and the index has none"
+                    )),
                 }
             }
             Msg::Notes(text) => self.notes = Notes::decode(&text),
@@ -487,12 +622,167 @@ impl App {
             self.change_kind = None;
             return;
         }
-        let change = Change::build(&w.index, &w.graph, &w.view, &d.files, &d.untracked);
+        let mut change = Change::build(&w.index, &w.graph, &w.view, &d.files, &d.untracked);
+        for stop in &mut change.stops {
+            stop.done = self.seen_keys.contains(&saved::stop_key(&w.index, stop));
+        }
+        // the same stop stays current when the change set was only read again
+        let again = self
+            .route_key
+            .take()
+            .and_then(|key| saved::find(&w.index, &key))
+            .and_then(|node| {
+                change
+                    .route
+                    .iter()
+                    .position(|&s| change.stops[s as usize].node == node)
+            });
         self.commits = d.commits;
-        self.route_pos = None;
-        self.route_scroll = 0.0;
+        if again.is_none() {
+            self.route_scroll = 0.0;
+        }
+        self.route_pos = again;
         self.change = Some(change);
         self.panels[Panel::Tree as usize] = true;
+    }
+
+    fn current_stop_key(&self) -> Option<String> {
+        let (w, c) = (self.world.as_ref()?, self.change.as_ref()?);
+        let stop = &c.stops[*c.route.get(self.route_pos?)? as usize];
+        Some(saved::key_of(&w.index, stop.node))
+    }
+
+    /// A status line that stays for a few seconds: which source answered, what was not found.
+    pub fn say(&mut self, text: String) {
+        self.said = (text, self.now);
+    }
+
+    /// The node and one-based line a language server's location names, when it lies inside the repository.
+    fn place_of(&self, path: &std::path::Path, line: u32) -> Option<(Node, u32)> {
+        let w = self.world.as_ref()?;
+        let rel = path
+            .strip_prefix(&w.root)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let file = w.index.file_by_path(&rel)?;
+        let node = w
+            .index
+            .sym_at_line(file, line + 1)
+            .map_or(Node::File(file), Node::Sym);
+        Some((node, line + 1))
+    }
+
+    /// Which files of the current index changed on disk or were reported by an agent.
+    fn index_marks(&mut self) {
+        self.marks.clear();
+        let Some(w) = self.world.clone() else { return };
+        for (path, _) in &self.touched {
+            if let Some(f) = w.index.file_by_path(path) {
+                self.marks.insert(f, 1);
+            }
+        }
+        for session in &self.agents.sessions {
+            for path in &session.files {
+                if let Some(f) = w.index.file_by_path(path) {
+                    self.marks.insert(f, 2);
+                }
+            }
+        }
+    }
+
+    // ---- what is remembered
+
+    pub fn snapshot(&self) -> Option<Saved> {
+        let w = self.world.as_ref()?;
+        let ix = &w.index;
+        Some(Saved {
+            panels: Some(self.panels),
+            widths: Some(self.widths),
+            sel: self.sel.map(|n| saved::key_of(ix, n)).unwrap_or_default(),
+            flow_root: if self.flow.root != NONE {
+                saved::key_of(ix, Node::Sym(self.flow.root))
+            } else {
+                String::new()
+            },
+            flow_depth: self.flow.depth,
+            dep: Some((self.dep_depth, self.dep_dir)),
+            open: self
+                .tree_open
+                .iter()
+                .enumerate()
+                .filter(|(i, open)| **open && *i > 0)
+                .map(|(i, _)| ix.dirs[i].path.clone())
+                .collect(),
+            cam: self.fitted.then_some(self.cam),
+            review: self.change_kind,
+            seen: self.seen_keys.clone(),
+        })
+    }
+
+    fn apply(&mut self, s: &Saved) {
+        let Some(w) = self.world.clone() else { return };
+        let ix = &w.index;
+        if let Some(p) = s.panels {
+            self.panels = p;
+        }
+        if let Some(widths) = s.widths {
+            self.widths = widths;
+        }
+        self.layout(self.size.0, self.size.1);
+        for path in &s.open {
+            if let Some(d) = ix.dir_by_path(path) {
+                self.tree_open[d as usize] = true;
+            }
+        }
+        if s.flow_depth > 0 {
+            self.flow.depth = s.flow_depth.clamp(1, 8);
+        }
+        if let Some((depth, dir)) = s.dep {
+            self.dep_depth = depth.clamp(1, 6);
+            self.dep_dir = dir;
+        }
+        if let Some(Node::Sym(root)) = saved::find(ix, &s.flow_root) {
+            self.set_flow_root(root);
+        }
+        if let Some(node) = saved::find(ix, &s.sel) {
+            self.select(Some(node), false, false);
+        }
+        if let Some(cam) = s.cam {
+            self.cam = cam;
+            self.fitted = true;
+            self.fly = None;
+        }
+        self.seen_keys = s.seen.clone();
+        if let Some(kind) = s.review {
+            self.change = None;
+            self.change_kind = Some(kind);
+            self.change_waiting = true;
+            let _ = self.jobs.send(Job::Diff(kind));
+        }
+    }
+
+    /// Writes the state when it changed. Checked at most every two seconds, and only on frames that had input,
+    /// so an idle or animating window does no work for it; 'now' writes at once (the window is closing).
+    pub fn autosave(&mut self, now: bool) {
+        if !self.persist || (!now && self.now - self.save_check_at < 2.0) {
+            return;
+        }
+        self.save_check_at = self.now;
+        let (Some(s), Some(w)) = (self.snapshot(), self.world.clone()) else {
+            return;
+        };
+        let text = s.encode();
+        if text == self.saved_text {
+            return;
+        }
+        let path = crate::world::state_path(&w.root);
+        if now {
+            crate::world::save(&path, &text);
+        } else {
+            let _ = self.jobs.send(Job::Save(path, text.clone()));
+        }
+        self.saved_text = text;
     }
 
     fn default_flow_root(&mut self) {
@@ -760,7 +1050,11 @@ impl App {
                 again = true;
             }
         }
-        if now < self.zooming_until || now - self.copied_at < 1.6 {
+        if now < self.zooming_until
+            || now - self.copied_at < 1.6
+            || now - self.said.1 < 5.0
+            || now - self.reindexed_at < 1.2
+        {
             again = true;
         }
         again
@@ -828,6 +1122,9 @@ impl App {
     }
 
     pub fn review(&mut self, kind: git::Change) {
+        self.review_open = false;
+        self.seen_keys.clear();
+        self.route_key = None;
         if self.change_kind == Some(kind) {
             self.change_kind = None;
             self.change = None;
@@ -864,8 +1161,11 @@ impl App {
         }
         if let Some(pos) = self.route_pos {
             let s = c.route[pos] as usize;
-            if self.sel == Some(c.stops[s].node) {
+            if self.sel == Some(c.stops[s].node) && !c.stops[s].done {
                 c.stops[s].done = true;
+                if let Some(w) = self.world.as_ref() {
+                    self.seen_keys.push(saved::stop_key(&w.index, &c.stops[s]));
+                }
             }
         }
         if let Some(next) = c.next_unseen(self.route_pos) {
@@ -875,7 +1175,7 @@ impl App {
 
     pub fn save_notes(&self) {
         if let Some(w) = self.world.clone() {
-            let _ = self.jobs.send(Job::SaveNotes(
+            let _ = self.jobs.send(Job::Save(
                 crate::world::notes_path(&w.root),
                 self.notes.encode(),
             ));
@@ -1016,23 +1316,144 @@ impl App {
                         })
                     })
             });
-        match found {
-            Some(s) => self.select(Some(Node::Sym(s)), true, true),
-            None => {
-                let f = &w.index.files[file as usize];
-                if f.lang != Lang::Other {
-                    let character = src.line(line)[..(a - src.line_start(line)) as usize]
-                        .chars()
-                        .count() as u32;
-                    let _ = self.jobs.send(Job::Definition {
-                        file: w.root.join(&f.path),
-                        lang: f.lang,
-                        line: line - 1,
-                        character,
-                    });
-                }
-            }
+        // a running language server is asked first; the index's answer stands by in case it has none.
+        // A server that is installed but not started is started only when the index has no answer.
+        let f = &w.index.files[file as usize];
+        let running = self.servers.iter().any(|s| s.serves(f.lang));
+        let startable = self.servers.iter().any(|s| {
+            s.langs.contains(&f.lang) && s.path.is_some() && matches!(s.state, lsp::State::Found)
+        });
+        if f.lang != Lang::Other && (running || (found.is_none() && startable)) {
+            let character = src.line(line)[..(a - src.line_start(line)) as usize]
+                .chars()
+                .count() as u32;
+            self.def_fallback = found;
+            let _ = self.jobs.send(Job::Definition {
+                file: w.root.join(&f.path),
+                lang: f.lang,
+                line: line - 1,
+                character,
+            });
+            return;
         }
+        match found {
+            Some(s) => {
+                self.select(Some(Node::Sym(s)), true, true);
+                self.say(format!(
+                    "definition from the index (no language server is running for {})",
+                    f.lang.name()
+                ));
+            }
+            None => self.say("no definition found for this name".to_string()),
+        }
+    }
+
+    /// r: the next use of the selected symbol (shift: the previous). A running language server is asked for
+    /// them; otherwise, or when it has none, they are the index's references.
+    pub fn step_use(&mut self, forward: bool) {
+        let Some(w) = self.world.clone() else { return };
+        // on an item of the list: move along it
+        if !self.uses.is_empty() && self.sel == Some(self.uses[self.uses_pos].0) {
+            let n = self.uses.len();
+            self.uses_pos = if forward {
+                (self.uses_pos + 1) % n
+            } else {
+                (self.uses_pos + n - 1) % n
+            };
+            self.go_use();
+            return;
+        }
+        let Some(Node::Sym(s)) = self.sel else {
+            self.say("select a function or a type to step through its uses".to_string());
+            return;
+        };
+        let sym = &w.index.syms[s as usize];
+        let f = &w.index.files[sym.file as usize];
+        let server = self
+            .servers
+            .iter()
+            .find(|x| x.serves(f.lang))
+            .map(|x| x.name);
+        let column = self.sources.get(&sym.file).and_then(|src| {
+            let text = src.line(sym.a);
+            text.find(sym.short())
+                .map(|b| text[..b].chars().count() as u32)
+        });
+        if let (Some(server), Some(character)) = (server, column) {
+            self.uses_wait = Some(s);
+            self.say(format!("asking {server} for the uses of {}", sym.short()));
+            let _ = self.jobs.send(Job::References {
+                file: w.root.join(&f.path),
+                lang: f.lang,
+                line: sym.a - 1,
+                character,
+            });
+            return;
+        }
+        self.index_uses(s, "");
+    }
+
+    fn index_uses(&mut self, s: u32, why: &str) {
+        let Some(w) = self.world.clone() else { return };
+        self.uses = w
+            .graph
+            .sym_in
+            .of(s)
+            .iter()
+            .map(|&from| (Node::Sym(from), w.index.syms[from as usize].a))
+            .collect();
+        self.uses_by = "the index";
+        self.uses_pos = 0;
+        if self.uses.is_empty() {
+            self.say(format!(
+                "the index has no uses of {}{why}",
+                w.index.syms[s as usize].short()
+            ));
+        } else {
+            self.go_use();
+        }
+    }
+
+    fn receive_uses(
+        &mut self,
+        found: Option<Vec<(std::path::PathBuf, u32)>>,
+        server: &'static str,
+    ) {
+        let Some(s) = self.uses_wait.take() else {
+            return;
+        };
+        let places: Vec<(Node, u32)> = found
+            .iter()
+            .flatten()
+            .filter_map(|(path, line)| self.place_of(path, *line))
+            .collect();
+        if places.is_empty() {
+            let why = if found.is_some() {
+                format!(" ({server} lists none inside this repository)")
+            } else {
+                format!(" ({server} did not answer)")
+            };
+            self.index_uses(s, &why);
+            return;
+        }
+        self.uses = places;
+        self.uses_by = server;
+        self.uses_pos = 0;
+        self.go_use();
+    }
+
+    fn go_use(&mut self) {
+        let Some(&(node, line)) = self.uses.get(self.uses_pos) else {
+            return;
+        };
+        self.select(Some(node), true, true);
+        self.src_reveal = Some(line);
+        self.say(format!(
+            "use {} of {} · from {}",
+            self.uses_pos + 1,
+            self.uses.len(),
+            self.uses_by
+        ));
     }
 
     pub fn perform(&mut self, act: Act) {
@@ -1087,6 +1508,12 @@ impl App {
                 self.copied_at = self.now;
             }
             Act::Review(kind) => self.review(kind),
+            Act::ReviewPick => {
+                self.review_open = !self.review_open;
+                if self.review_open {
+                    let _ = self.jobs.send(Job::Refs);
+                }
+            }
             Act::Stop(i) => self.go_stop(i),
             Act::DepDepth(d) => self.set_dep(d, self.dep_dir),
             Act::DepDir(d) => self.set_dep(self.dep_depth, d),
@@ -1133,12 +1560,7 @@ impl App {
                 if let Some(w) = self.world.clone() {
                     for (lang, _) in &w.index.langs {
                         if *lang != Lang::Other {
-                            let _ = self.jobs.send(Job::Definition {
-                                file: w.root.join("."),
-                                lang: *lang,
-                                line: 0,
-                                character: 0,
-                            });
+                            let _ = self.jobs.send(Job::Start(*lang));
                         }
                     }
                 }
@@ -1156,6 +1578,7 @@ impl App {
         self.jump_open = false;
         self.project_open = false;
         self.notes_open = false;
+        self.review_open = false;
         self.draft = None;
         any
     }
@@ -1344,6 +1767,7 @@ impl App {
             Key::ArrowLeft => self.step_call(-1),
             Key::ArrowRight => self.step_call(1),
             Key::Tab => self.step_route(!self.mods.shift),
+            Key::KeyChar('r') if !command => self.step_use(!self.mods.shift),
             Key::KeyChar(_) if command => {}
             Key::KeyChar('c') => self.comment_mode = !self.comment_mode,
             Key::KeyChar(d @ '1'..='4') => self.toggle(Panel::ALL[d as usize - '1' as usize]),

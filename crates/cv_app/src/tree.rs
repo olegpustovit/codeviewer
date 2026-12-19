@@ -217,13 +217,32 @@ fn route(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
     let x = r.x + 14.0;
     let mut y = r.y + 12.0 - app.route_scroll;
     let title = match app.change_kind {
-        Some(cv_index::git::Change::Working) => txt!("Working tree"),
-        Some(cv_index::git::Change::Commits(1)) => txt!("Last commit"),
-        Some(cv_index::git::Change::Commits(n)) => txt!("Last {n} commits"),
-        None => txt!("Change"),
+        Some(kind) => crate::chrome::change_label(kind),
+        None => txt!("change"),
     };
-    text(p, x, y, ui(15.0, 700), c(pal.text), title.as_str());
+    // the label is lower case in the top bar; a title starts with a capital
+    let mut shown = txt!("");
+    let mut chars = title.as_str().chars();
+    if let Some(first) = chars.next() {
+        let _ = std::fmt::Write::write_fmt(
+            &mut shown,
+            format_args!("{}{}", first.to_uppercase(), chars.as_str()),
+        );
+    }
+    text(p, x, y, ui(15.0, 700), c(pal.text), shown.as_str());
     y += 24.0;
+    if matches!(app.change_kind, Some(cv_index::git::Change::Only(_))) {
+        text_in(
+            p,
+            x,
+            y,
+            r.w - 28.0,
+            ui(11.5, 400),
+            c(pal.warn),
+            "one past commit on today's files: lines may sit a little off",
+        );
+        y += 18.0;
+    }
     let used = text(
         p,
         x,

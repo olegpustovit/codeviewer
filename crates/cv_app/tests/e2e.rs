@@ -130,9 +130,14 @@ fn fixture(case: &str) -> PathBuf {
 }
 
 fn shot(dir: &Path, name: &str, theme: &str, script: &str) -> (Image, String) {
+    shot_with(dir, name, theme, script, &[])
+}
+
+fn shot_with(dir: &Path, name: &str, theme: &str, script: &str, more: &[&str]) -> (Image, String) {
     let out = dir.join(name);
     let run = Command::new(env!("CARGO_BIN_EXE_codeviewer"))
         .arg(dir.join("demo"))
+        .args(more)
         .args([theme, "--size", "1000x700", "--shot"])
         .arg(&out)
         .args(["--script", script])
@@ -233,6 +238,76 @@ fn window_note_written_by_one_run_is_drawn_by_the_next() {
     assert!(
         before.px != after.px,
         "the saved note is drawn on the next run"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn number_after(stdout: &str, word: &str) -> usize {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(word))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no '{word}' line in: {stdout}"))
+}
+
+#[test]
+fn window_file_changed_on_disk_is_read_again_and_the_selection_stays() {
+    let dir = fixture("watch");
+    // the fixture holds 35 symbols; each test opens as few windows as it can: the runner allows 5 s
+    let before = 35;
+    let (_, stdout) = shot_with(
+        &dir,
+        "w1.png",
+        "--light",
+        "select:Open; append:web/view.ts:export function fresh(): number { return 1; }",
+        &["--watch"],
+    );
+    assert_eq!(
+        number_after(&stdout, "symbols "),
+        before + 1,
+        "the function added while the window was open is in the index: {stdout}"
+    );
+    assert!(
+        stdout.contains("selected s\tinternal/store/store.go\tOpen\t"),
+        "the selection survives the re-read: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn window_view_left_by_one_run_is_restored_by_the_next() {
+    let dir = fixture("state");
+    let _ = shot_with(
+        &dir,
+        "s0.png",
+        "--light",
+        "panels:map,source; select:Close",
+        &["--keep"],
+    );
+    let (img, stdout) = shot_with(&dir, "s1.png", "--light", "", &["--keep"]);
+    assert!(
+        stdout.contains("selected s\tinternal/store/store.go\tStore.Close\t"),
+        "the selection is restored: {stdout}"
+    );
+    assert!(img.count(BODY, ACCENT, 6) > 40, "and it is marked");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn window_review_tells_staged_from_unstaged() {
+    let dir = fixture("staged");
+    // the fixture's change is not staged: a staged review is empty until it is
+    let staged = shot(&dir, "g0.png", "--dark", "review:staged; stop:0").0;
+    assert_eq!(
+        staged.count(RIGHT, DARK_ADDED, 12),
+        0,
+        "nothing is staged, nothing is green"
+    );
+    git(&dir.join("demo"), &["add", "-A"]);
+    let staged = shot(&dir, "g2.png", "--dark", "review:staged; stop:0").0;
+    assert!(
+        staged.count(RIGHT, DARK_ADDED, 12) > 20,
+        "once staged, the staged review shows it"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

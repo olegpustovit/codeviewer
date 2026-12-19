@@ -5,6 +5,7 @@ mod draw;
 mod flow;
 mod map;
 mod overlay;
+mod saved;
 mod script;
 mod source;
 mod tree;
@@ -153,24 +154,31 @@ fn build(ui: &mut Ui, app: &Rc<RefCell<App>>, w: f32, h: f32) {
 }
 
 struct Args {
-    root: PathBuf,
+    /// The directory named on the command line, if one was.
+    root: Option<PathBuf>,
     shot: Option<String>,
     script: String,
-    size: (i64, i64),
+    size: Option<(i64, i64)>,
     dark: Option<bool>,
     cache: bool,
     bench: bool,
+    /// Follow file changes even in a run without a window (the tests use it).
+    watch: bool,
+    /// Read and write the saved view even in a run without a window (the tests use it).
+    keep: bool,
 }
 
 fn args() -> Args {
     let mut a = Args {
-        root: PathBuf::from("."),
+        root: None,
         shot: None,
         script: String::new(),
-        size: (1440, 900),
+        size: None,
         dark: None,
         cache: true,
         bench: false,
+        watch: false,
+        keep: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -179,20 +187,22 @@ fn args() -> Args {
             "--script" => a.script = it.next().unwrap_or_default(),
             "--size" => {
                 if let Some((w, h)) = it.next().as_deref().and_then(|s| s.split_once('x')) {
-                    a.size = (w.parse().unwrap_or(1440), h.parse().unwrap_or(900));
+                    a.size = Some((w.parse().unwrap_or(1440), h.parse().unwrap_or(900)));
                 }
             }
             "--dark" => a.dark = Some(true),
             "--light" => a.dark = Some(false),
             "--no-cache" => a.cache = false,
             "--bench" => a.bench = true,
+            "--watch" => a.watch = true,
+            "--keep" => a.keep = true,
             "--help" | "-h" => {
                 println!(
                     "usage: codeviewer [directory] [--light|--dark] [--no-cache]\n       codeviewer <directory> --shot out.png [--size 1440x900] [--script 'select:name; zoom:12']\n       codeviewer <directory> --bench"
                 );
                 std::process::exit(0);
             }
-            other => a.root = PathBuf::from(other),
+            other => a.root = Some(PathBuf::from(other)),
         }
     }
     a
@@ -213,33 +223,49 @@ fn run() -> Result<(), String> {
     mem_sys::local_reset();
     let err = |e: pxui::Error| format!("{e:?}");
     let headless = args.shot.is_some() || args.bench;
+    // with no directory named: the one this was started in when it is a repository, else the last one opened
+    let last = if headless {
+        None
+    } else {
+        std::fs::read_to_string(world::last_path()).ok()
+    };
+    let mut last_lines = last.as_deref().unwrap_or("").lines();
+    let last_root = last_lines.next().map(PathBuf::from).filter(|p| p.is_dir());
+    let last_size = last_lines.next().and_then(|l| {
+        let (w, h) = l.split_once(' ')?;
+        let (w, h): (i64, i64) = (w.parse().ok()?, h.parse().ok()?);
+        ((400..=10000).contains(&w) && (300..=10000).contains(&h)).then_some((w, h))
+    });
+    let root = match (&args.root, last_root) {
+        (Some(root), _) => root.clone(),
+        (None, Some(last)) if !cv_index::git::is_repo(std::path::Path::new(".")) => last,
+        _ => PathBuf::from("."),
+    };
+    let size = args.size.or(last_size).unwrap_or((1440, 900));
 
     // the repository is read on another thread from the first instant; the window opens meanwhile
     let (job_tx, job_rx) = channel();
     let (msg_tx, msg_rx) = channel();
-    let (root, cache) = (args.root.clone(), args.cache);
+    let live = world::Live {
+        watch: !headless || args.watch,
+        agents: !headless,
+        state: !headless || args.keep,
+    };
+    let (worker_root, cache) = (root.clone(), args.cache);
     std::thread::Builder::new()
         .name("index".into())
-        .spawn(move || world::worker(root, cache, job_rx, msg_tx, wake))
+        .spawn(move || world::worker(worker_root, cache, live, job_rx, msg_tx, wake))
         .map_err(|e| e.to_string())?;
 
     let title = format!(
         "{} — codeviewer",
-        args.root
-            .canonicalize()
+        root.canonicalize()
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_default()
     );
-    let mut window = Window::open_with(
-        &title,
-        args.size.0,
-        args.size.1,
-        !args.bench,
-        headless,
-        true,
-    )
-    .map_err(|e| format!("{e:?}"))?;
+    let mut window = Window::open_with(&title, size.0, size.1, !args.bench, headless, true)
+        .map_err(|e| format!("{e:?}"))?;
     let fonts = FONTS.map(FontData);
     let mut ui = Ui::new(&UiDesc::DEFAULT.fonts(&fonts)).map_err(err)?;
     let preferences = if headless {
@@ -256,6 +282,7 @@ fn run() -> Result<(), String> {
     let mut encoded = Events::default();
     let mut events: Vec<input::Event> = Vec::new();
     let app = Rc::new(RefCell::new(App::new(job_tx, dark)));
+    app.borrow_mut().persist = !headless || args.keep;
     let mut script = script::Script::new(&args.script, args.shot.clone(), args.bench);
 
     loop {
@@ -277,7 +304,7 @@ fn run() -> Result<(), String> {
             let mut a = app.borrow_mut();
             a.pal = cv_core::color::Palette::of(script.dark.unwrap_or(dark));
             while let Ok(msg) = msg_rx.try_recv() {
-                if matches!(msg, world::Msg::World(_)) && a.opened_ms == 0.0 {
+                if matches!(msg, world::Msg::World(..)) && a.opened_ms == 0.0 {
                     a.opened_ms = started.elapsed().as_secs_f64() * 1e3;
                 }
                 a.receive(msg);
@@ -285,6 +312,9 @@ fn run() -> Result<(), String> {
             }
             a.now = time;
             a.events(&events);
+            if !events.is_empty() {
+                a.autosave(false);
+            }
             script.step(&mut a, &mut events);
             a.animating = a.tick(time);
             if a.quit {
@@ -350,6 +380,7 @@ fn run() -> Result<(), String> {
                 frame_allocs,
             )?;
             if done {
+                app.borrow_mut().autosave(true);
                 break;
             }
             // headless runs do not wait for the display; they wait only for the worker
@@ -360,6 +391,18 @@ fn run() -> Result<(), String> {
         }
         graphics.draw(&mut window, &ui, None).map_err(err)?;
         window.wait(ui.repaint_at());
+    }
+    if !headless {
+        // what the next start returns to: this repository, this window size, this view
+        let mut a = app.borrow_mut();
+        a.autosave(true);
+        if let Some(w) = a.world.clone() {
+            let (w_px, h_px) = window.size();
+            world::save(
+                &world::last_path(),
+                &format!("{}\n{} {}\n", w.root.display(), w_px, h_px),
+            );
+        }
     }
     Ok(())
 }

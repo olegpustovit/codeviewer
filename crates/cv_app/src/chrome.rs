@@ -139,16 +139,13 @@ pub fn top(app: &mut App, p: &mut Paint, r: Rect) {
     fill(p, rect(x + 2.0, 20.0, 1.0, 20.0), c(pal.line2));
     x += 20.0;
     // review: the change sets that exist
-    let n = app.commit_count.min(5);
-    let many = txt!("last {n} commits");
-    let sets: [(&str, git::Change, bool); 3] = [
+    let sets: [(&str, git::Change, bool); 2] = [
         ("working tree", git::Change::Working, w.stats.git),
         (
             "last commit",
             git::Change::Commits(1),
             app.commit_count >= 1,
         ),
-        (many.as_str(), git::Change::Commits(n.max(2)), n >= 2),
     ];
     for (label, kind, available) in sets {
         if available {
@@ -162,6 +159,25 @@ pub fn top(app: &mut App, p: &mut Paint, r: Rect) {
                 Act::Review(kind),
             ) + 16.0;
         }
+    }
+    if w.stats.git {
+        // any other change set: named here while it is the one under review
+        let other = app
+            .change_kind
+            .filter(|k| !matches!(k, git::Change::Working | git::Change::Commits(1)));
+        let label = match other {
+            Some(kind) => change_label(kind),
+            None => txt!("review…"),
+        };
+        x += switch(
+            app,
+            p,
+            x,
+            20.0,
+            label.as_str(),
+            other.is_some() || app.review_open,
+            Act::ReviewPick,
+        ) + 16.0;
     }
     fill(p, rect(x + 2.0, 20.0, 1.0, 20.0), c(pal.line2));
     x += 20.0;
@@ -185,6 +201,20 @@ pub fn top(app: &mut App, p: &mut Paint, r: Rect) {
     }
 }
 
+/// A change set in a few words: what the top bar and the review list call it.
+pub fn change_label(kind: git::Change) -> Txt {
+    match kind {
+        git::Change::Working => txt!("working tree"),
+        git::Change::Staged => txt!("staged"),
+        git::Change::Unstaged => txt!("not staged"),
+        git::Change::Commits(1) => txt!("last commit"),
+        git::Change::Commits(n) => txt!("last {n} commits"),
+        git::Change::Since(rev) => txt!("from {}", rev.as_str().trim_end_matches("~1")),
+        git::Change::Only(rev) => txt!("only {}", rev.as_str()),
+        git::Change::Branch(rev) => txt!("against {}", rev.as_str()),
+    }
+}
+
 pub fn bottom(app: &mut App, p: &mut Paint, r: Rect) {
     let pal = app.pal;
     fill(p, r, c(pal.bg));
@@ -202,7 +232,12 @@ pub fn bottom(app: &mut App, p: &mut Paint, r: Rect) {
         return;
     };
     let mut t = Txt::new();
-    if let Some(change) = app.change.as_ref() {
+    let saying = app.now - app.said.1 < 5.0;
+    if saying {
+        let _ = t.write_str(&app.said.0);
+    } else if app.now - app.reindexed_at < 1.2 {
+        let _ = t.write_str("files changed on disk: read again");
+    } else if let Some(change) = app.change.as_ref() {
         let _ = write!(
             t,
             "{} of {} stops seen · {} changed lines left · +{} −{}",
@@ -232,14 +267,36 @@ pub fn bottom(app: &mut App, p: &mut Paint, r: Rect) {
                 w.stats.reused, w.stats.files
             );
         }
+        // agents the local gateway reports in this repository, in its own words
+        let live = app.agents.sessions.len();
+        if live > 0 {
+            let working = app
+                .agents
+                .sessions
+                .iter()
+                .filter(|s| s.state == "working")
+                .count();
+            let _ = write!(
+                t,
+                " · {live} agent{} here, {working} working",
+                draw::s(live)
+            );
+        }
     }
-    let used = text(p, 18.0, y, ui(12.0, 500), c(pal.dim), t.as_str());
+    let used = text(
+        p,
+        18.0,
+        y,
+        ui(12.0, 500),
+        c(if saying { pal.text } else { pal.dim }),
+        t.as_str(),
+    );
     let hint = if app.change.is_some() {
         "tab  seen, next     shift tab  previous     esc  clear"
     } else if app.comment_mode {
         "click anything to comment on it     esc  cancel"
     } else {
-        "type  jump     ← →  callers, callees     alt ← →  back, forward     c  comment     1–4  panels     0  whole map"
+        "type  jump     ← →  callers, callees     r  uses     alt ← →  back, forward     c  comment     1–4  panels     0  whole map"
     };
     text_right(
         p,

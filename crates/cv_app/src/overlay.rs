@@ -4,6 +4,8 @@ use crate::draw::{self, Txt, c, ca, fill, frame, mono, rect, text, text_in, text
 use crate::txt;
 use crate::world::World;
 use cv_core::model::{Lang, Node};
+use cv_index::agents::Link;
+use cv_index::git;
 use cv_index::lsp::State;
 use pxui::Paint;
 use pxui::geom::Rect;
@@ -302,6 +304,178 @@ fn notes(app: &mut App, p: &mut Paint, r: Rect) {
     app.notes = notes;
 }
 
+/// The change sets a review can start from: uncommitted work three ways, this branch against another, any commit.
+fn review(app: &mut App, p: &mut Paint, r: Rect) {
+    let pal = app.pal;
+    let bw = 520.0f32.min(r.w - 20.0);
+    let b = rect(
+        r.x + r.w - bw,
+        r.y + crate::app::TOP - 1.0,
+        bw,
+        r.h - crate::app::TOP - crate::app::BOTTOM + 2.0,
+    );
+    sheet(app, p, b);
+    let x = b.x + 20.0;
+    let cw = bw - 40.0;
+    let mut y = b.y + 16.0;
+    text(p, x, y, ui(16.0, 700), c(pal.text), "Review");
+    y += 36.0;
+    let current = app.change_kind;
+    let pointer = app.pointer;
+    let line =
+        |app: &mut App, p: &mut Paint, y: &mut f32, kind: git::Change, name: &str, about: &str| {
+            let card = rect(b.x + 1.0, *y - 4.0, bw - 2.0, 24.0);
+            if draw::inside(card, pointer) {
+                fill(p, card, ca(pal.text, 0.05));
+            }
+            if current == Some(kind) {
+                fill(p, rect(b.x + 1.0, *y - 4.0, 2.0, 24.0), c(pal.accent));
+            }
+            let used = text_in(p, x, *y, cw * 0.6, ui(13.0, 600), c(pal.text), name);
+            text_in(
+                p,
+                x + used + 12.0,
+                *y + 1.0,
+                cw - used - 12.0,
+                ui(12.0, 400),
+                c(pal.dim),
+                about,
+            );
+            app.hit(card, Act::Review(kind));
+            *y += 24.0;
+        };
+    let head = |p: &mut Paint, y: &mut f32, title: &str| {
+        *y += 10.0;
+        text(p, x, *y, ui(11.0, 700), c(pal.text), title);
+        fill(p, rect(x, *y + 18.0, cw, 1.0), c(pal.line2));
+        *y += 28.0;
+    };
+    head(p, &mut y, "NOT COMMITTED");
+    line(
+        app,
+        p,
+        &mut y,
+        git::Change::Working,
+        "Working tree",
+        "everything not committed, new files included",
+    );
+    line(
+        app,
+        p,
+        &mut y,
+        git::Change::Staged,
+        "Staged",
+        "what the next commit would hold",
+    );
+    line(
+        app,
+        p,
+        &mut y,
+        git::Change::Unstaged,
+        "Not staged",
+        "edits not added yet, new files included",
+    );
+    let Some(refs) = app.refs.take() else {
+        y += 14.0;
+        text(
+            p,
+            x,
+            y,
+            ui(12.5, 400),
+            c(pal.dim),
+            "reading branches and commits…",
+        );
+        return;
+    };
+    let ahead: Vec<&(String, u32)> = refs.branches.iter().filter(|(_, n)| *n > 0).collect();
+    if !ahead.is_empty() {
+        head(
+            p,
+            &mut y,
+            txt!(
+                "{} AGAINST",
+                if refs.branch.is_empty() {
+                    "HEAD"
+                } else {
+                    &refs.branch
+                }
+            )
+            .as_str(),
+        );
+        for (name, n) in ahead.iter().take(6) {
+            if let Some(rev) = git::Rev::new(name) {
+                line(
+                    app,
+                    p,
+                    &mut y,
+                    git::Change::Branch(rev),
+                    name,
+                    txt!("{n} commit{} since they parted", draw::s(*n as usize)).as_str(),
+                );
+            }
+        }
+    }
+    head(p, &mut y, "COMMITS");
+    text_in(
+        p,
+        x,
+        y - 4.0,
+        cw,
+        ui(11.5, 400),
+        c(pal.faint),
+        "A commit: everything from it up to now. \"only\": that commit alone.",
+    );
+    y += 20.0;
+    let mut shown = 0;
+    for commit in &refs.commits {
+        if y + 24.0 > b.y + b.h - 26.0 {
+            break;
+        }
+        let (Some(only), Some(from)) = (
+            git::Rev::new(&commit.hash),
+            git::Rev::new(&format!("{}~1", commit.hash)),
+        ) else {
+            continue;
+        };
+        let card = rect(b.x + 1.0, y - 4.0, bw - 2.0, 24.0);
+        if draw::inside(card, pointer) {
+            fill(p, card, ca(pal.text, 0.05));
+        }
+        if current == Some(git::Change::Since(from)) || current == Some(git::Change::Only(only)) {
+            fill(p, rect(b.x + 1.0, y - 4.0, 2.0, 24.0), c(pal.accent));
+        }
+        let used = text(p, x, y + 1.0, mono(11.5, 500), c(pal.dim), &commit.hash);
+        text_in(
+            p,
+            x + used + 10.0,
+            y,
+            cw - used - 64.0,
+            ui(13.0, 500),
+            c(pal.text),
+            &commit.subject,
+        );
+        app.hit(card, Act::Review(git::Change::Since(from)));
+        text_right(p, x, y + 1.0, cw, ui(12.0, 600), c(pal.accent), "only");
+        app.hit(
+            rect(b.x + bw - 64.0, y - 4.0, 62.0, 24.0),
+            Act::Review(git::Change::Only(only)),
+        );
+        y += 24.0;
+        shown += 1;
+    }
+    if shown < refs.commits.len() {
+        text(
+            p,
+            x,
+            y + 2.0,
+            ui(11.5, 400),
+            c(pal.faint),
+            "older commits are not listed here",
+        );
+    }
+    app.refs = Some(refs);
+}
+
 /// Section title, then rows of "label   value" with an honest state colour.
 fn row(p: &mut Paint, app: &App, x: f32, y: f32, w: f32, label: &str, value: &str, tone: u8) {
     let pal = app.pal;
@@ -540,7 +714,7 @@ fn project(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
             }
             State::Answered(ms) => (
                 txt!(
-                    "started, answered in {ms} ms · {} of {} definitions found",
+                    "started, answered in {ms} ms · {} of {} requests answered",
                     server.answered,
                     server.asked
                 ),
@@ -570,24 +744,95 @@ fn project(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
         cw,
         ui(11.5, 400),
         c(pal.faint),
-        "Servers are optional. cmd+click asks one only when the index has no answer.",
+        "Servers are optional. A running one is asked first for definitions and uses; the index answers otherwise.",
     );
     y += 34.0;
 
-    section(p, &mut y, "NOT CONNECTED");
-    row(p, app, x, y, cw, "MCP", "not implemented in this build", 4);
+    section(p, &mut y, "AGENTS");
+    let (value, tone) = match &app.agents.link {
+        Link::Absent => (
+            txt!("no agentpack gateway on this machine (or this window does not ask)"),
+            4,
+        ),
+        Link::Unreachable(why) => (txt!("gateway not reachable: {why}"), 3),
+        Link::Connected => (
+            txt!(
+                "connected · {} live session{} in this repository",
+                app.agents.sessions.len(),
+                draw::s(app.agents.sessions.len())
+            ),
+            1,
+        ),
+    };
+    row(p, app, x, y, cw, "gateway", value.as_str(), tone);
     y += 21.0;
+    for i in 0..app.agents.sessions.len().min(8) {
+        let s = &app.agents.sessions[i];
+        let value = txt!(
+            "{} · {}{}{}",
+            if s.name.is_empty() {
+                "unnamed"
+            } else {
+                &s.name
+            },
+            if s.state.is_empty() {
+                "state unknown"
+            } else {
+                &s.state
+            },
+            if s.above.is_empty() {
+                ""
+            } else {
+                " · started in a directory above"
+            },
+            if s.files.is_empty() {
+                ""
+            } else {
+                " · names files"
+            }
+        );
+        row(
+            p,
+            app,
+            x,
+            y,
+            cw,
+            &s.harness,
+            value.as_str(),
+            if s.state == "working" { 1 } else { 0 },
+        );
+        y += 21.0;
+    }
+    let touched = app.touched.len();
     row(
         p,
         app,
         x,
         y,
         cw,
-        "live agents",
-        "not implemented in this build",
-        4,
+        "changed on disk",
+        if touched == 0 {
+            txt!("nothing since this window opened")
+        } else {
+            txt!(
+                "{touched} file{} since this window opened: a square in the tile's corner",
+                draw::s(touched)
+            )
+        }
+        .as_str(),
+        0,
     );
-    y += 30.0;
+    y += 21.0;
+    text_in(
+        p,
+        x,
+        y + 2.0,
+        cw,
+        ui(11.5, 400),
+        c(pal.faint),
+        "A solid square: an agent's tool call named the file. Hollow: it changed on disk, by anyone.",
+    );
+    y += 34.0;
     text(
         p,
         x,
@@ -638,6 +883,9 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
     }
     if app.notes_open {
         notes(app, p, r);
+    }
+    if app.review_open {
+        review(app, p, r);
     }
     if app.jump_open {
         jump(app, &world, p, r);

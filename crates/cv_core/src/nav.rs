@@ -36,6 +36,23 @@ impl<T: PartialEq + Clone> History<T> {
             None => self.push(place),
         }
     }
+    /// Rewrites every place (after what they name was renumbered); places that no longer exist are dropped.
+    pub fn remap(&mut self, mut f: impl FnMut(&T) -> Option<T>) {
+        let mut at = 0;
+        let mut out = Vec::with_capacity(self.items.len());
+        for (i, item) in self.items.iter().enumerate() {
+            if let Some(new) = f(item)
+                && out.last() != Some(&new)
+            {
+                out.push(new);
+            }
+            if i == self.at {
+                at = out.len().saturating_sub(1);
+            }
+        }
+        self.items = out;
+        self.at = at;
+    }
     pub fn can_back(&self) -> bool {
         self.at > 0
     }

@@ -504,6 +504,20 @@ fn file_tile(app: &mut App, w: &World, p: &mut Paint, cam: &Cam, lod: &Lod, v: &
             ca(pal.accent, a),
         );
     }
+    // touched while the window is open: a square in the corner, solid when an agent's tool call named the file,
+    // hollow when it only changed on disk
+    if let Some(&mark) = app.marks.get(&file)
+        && r.w >= 12.0
+        && r.h >= 12.0
+    {
+        let m = (r.w * 0.16).clamp(5.0, 11.0);
+        let at = rect(r.x + r.w - m - 3.0, r.y + 3.0, m, m);
+        if mark == 2 {
+            fill(p, at, c(pal.warn));
+        } else {
+            draw::frame(p, at, c(pal.warn), 1.5);
+        }
+    }
 }
 
 fn chip(app: &mut App, p: &mut Paint, x: f32, y: f32, label: &str, on: bool, act: Act) -> f32 {
