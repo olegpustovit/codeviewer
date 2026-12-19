@@ -1,7 +1,10 @@
 //! One file's facts from its syntax tree: the outline (definitions with line ranges, signature, doc line),
 //! every identifier used inside each definition (with its qualifier and whether it is called), imports,
 //! comment lines and a branch count per function. One walk per file, driven by a per-language table of node kinds.
-use cv_core::facts::{FileFacts, RawImport, RawRef, RawSym, classify_path, looks_generated};
+use cv_core::facts::{
+    FileFacts, HOW_FIELD, HOW_GUESS, HOW_OPAQUE, HOW_PLAIN, HOW_TYPED, RawField, RawImport, RawRef,
+    RawSym, classify_path, looks_generated,
+};
 use cv_core::model::{Lang, NONE, Shape, SymKind};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -255,7 +258,9 @@ struct Walk<'a> {
     stack: Vec<Open>,
     names: Vec<String>,
     name_ids: HashMap<&'a str, u32>,
-    refs: HashMap<(u32, u32, u32, bool), u32>,
+    refs: HashMap<(u32, u32, u32, bool, u8, u32), u32>,
+    locals: Vec<Local<'a>>,
+    fields: Vec<(u32, u32, u32)>,
     imports: Vec<RawImport>,
     seen_imports: HashMap<String, ()>,
     comment: Vec<bool>,
@@ -1058,12 +1063,321 @@ impl<'a> Walk<'a> {
         }
     }
 
+    fn local(&self, name: &str) -> Option<&Local<'a>> {
+        self.locals.iter().rev().find(|l| l.name == name)
+    }
+
+    fn ident_at(&self, at: usize) -> &'a str {
+        let rest = self.text.get(at..).unwrap_or("");
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    /// A field declaration's name: recorded with its type under the enclosing type, never a reference.
+    fn field_decl(&mut self, n: Node, parent: Node) -> bool {
+        let is_name = parent
+            .child_by_field_name("name")
+            .is_some_and(|x| x.id() == n.id());
+        let ty = match parent.kind() {
+            "field_declaration" if n.kind() == "field_identifier" => {
+                parent.child_by_field_name("type")
+            }
+            "public_field_definition" | "property_signature" if is_name => {
+                parent.child_by_field_name("type")
+            }
+            "variable_declarator"
+                if is_name
+                    && parent
+                        .parent()
+                        .is_some_and(|g| g.kind() == "field_declaration") =>
+            {
+                parent.parent().and_then(|g| g.child_by_field_name("type"))
+            }
+            _ => return false,
+        };
+        let owner = self
+            .stack
+            .last()
+            .map_or("", |o| self.ident_at(o.name_start));
+        let ty = ty.map_or("", |x| type_name(x, self.text));
+        if !owner.is_empty() && !ty.is_empty() {
+            let name = text_of(n, self.text);
+            let rec = (self.intern(owner), self.intern(name), self.intern(ty));
+            self.fields.push(rec);
+        }
+        true
+    }
+
+    /// Whether this identifier introduces a local name (parameter, variable, pattern binding), and its type if known.
+    fn binding(&self, n: Node, parent: Node) -> Option<(&'a str, u8)> {
+        let t = self.text;
+        let lang = self.lang;
+        let is = |field: &str, p: Node| {
+            p.child_by_field_name(field)
+                .is_some_and(|x| x.id() == n.id())
+        };
+        let typed = |ty: Option<Node>, value: Option<Node>| -> (&'a str, u8) {
+            if let Some(ty) = ty {
+                let s = type_name(ty, t);
+                return if s.is_empty() {
+                    UNTYPED
+                } else {
+                    (s, HOW_TYPED)
+                };
+            }
+            value.and_then(|v| infer(lang, v, t)).unwrap_or(UNTYPED)
+        };
+        fn field<'t>(name: &str, p: Node<'t>) -> Option<Node<'t>> {
+            p.child_by_field_name(name)
+        }
+        let pk = parent.kind();
+        let name = text_of(n, t);
+        let lower = name.starts_with(|c: char| c.is_lowercase() || c == '_');
+        match lang {
+            Lang::Rust => {
+                if n.kind() != "identifier" {
+                    return None;
+                }
+                match pk {
+                    "parameter" if is("pattern", parent) => {
+                        Some(typed(field("type", parent), None))
+                    }
+                    "let_declaration" if is("pattern", parent) => {
+                        Some(typed(field("type", parent), field("value", parent)))
+                    }
+                    "closure_parameters" | "tuple_pattern" | "slice_pattern"
+                    | "captured_pattern" | "mut_pattern" | "ref_pattern" | "reference_pattern"
+                    | "or_pattern"
+                        if lower =>
+                    {
+                        Some(UNTYPED)
+                    }
+                    "field_pattern" | "for_expression" | "let_condition"
+                        if lower && is("pattern", parent) =>
+                    {
+                        Some(UNTYPED)
+                    }
+                    "match_pattern" if lower && !is("condition", parent) => Some(UNTYPED),
+                    "tuple_struct_pattern" if lower && !is("type", parent) => Some(UNTYPED),
+                    _ => None,
+                }
+            }
+            Lang::Go => {
+                if n.kind() != "identifier" {
+                    return None;
+                }
+                match pk {
+                    "parameter_declaration" | "variadic_parameter_declaration"
+                        if !is("type", parent) =>
+                    {
+                        Some(typed(field("type", parent), None))
+                    }
+                    "var_spec" | "const_spec" if !is("type", parent) && !is("value", parent) => {
+                        let value = field("value", parent)
+                            .filter(|v| v.named_child_count() == 1)
+                            .and_then(|v| v.named_child(0));
+                        Some(typed(field("type", parent), value))
+                    }
+                    "expression_list" => {
+                        let gp = parent.parent()?;
+                        if !is_left(gp, parent) {
+                            return None;
+                        }
+                        match gp.kind() {
+                            "short_var_declaration" => {
+                                let right = field("right", gp)?;
+                                let at = (0..parent.named_child_count()).find(|&i| {
+                                    parent.named_child(i).is_some_and(|c| c.id() == n.id())
+                                });
+                                let value = at
+                                    .filter(|_| {
+                                        right.named_child_count() == parent.named_child_count()
+                                    })
+                                    .and_then(|i| right.named_child(i));
+                                Some(typed(None, value))
+                            }
+                            "range_clause" => Some(UNTYPED),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+                if n.kind() == "shorthand_property_identifier_pattern" {
+                    return Some(UNTYPED);
+                }
+                if n.kind() != "identifier" {
+                    return None;
+                }
+                match pk {
+                    "required_parameter" | "optional_parameter" if is("pattern", parent) => {
+                        Some(typed(field("type", parent), None))
+                    }
+                    "variable_declarator" if is("name", parent) => {
+                        Some(typed(field("type", parent), field("value", parent)))
+                    }
+                    "formal_parameters" | "array_pattern" | "rest_pattern" | "object_pattern" => {
+                        Some(UNTYPED)
+                    }
+                    "arrow_function" if is("parameter", parent) => Some(UNTYPED),
+                    "pair_pattern" if is("value", parent) => Some(UNTYPED),
+                    "assignment_pattern" | "object_assignment_pattern" | "for_in_statement"
+                        if is("left", parent) =>
+                    {
+                        Some(UNTYPED)
+                    }
+                    "catch_clause" if is("parameter", parent) => Some(UNTYPED),
+                    _ => None,
+                }
+            }
+            Lang::Python => {
+                if n.kind() != "identifier" {
+                    return None;
+                }
+                match pk {
+                    "parameters"
+                    | "lambda_parameters"
+                    | "pattern_list"
+                    | "tuple_pattern"
+                    | "list_splat_pattern"
+                    | "dictionary_splat_pattern"
+                    | "as_pattern_target" => Some(UNTYPED),
+                    "typed_parameter"
+                        if parent.named_child(0).is_some_and(|c| c.id() == n.id()) =>
+                    {
+                        Some(typed(field("type", parent), None))
+                    }
+                    "default_parameter" | "typed_default_parameter" if is("name", parent) => {
+                        Some(typed(field("type", parent), None))
+                    }
+                    "assignment" if is("left", parent) => {
+                        Some(typed(field("type", parent), field("right", parent)))
+                    }
+                    "for_statement" | "for_in_clause" if is("left", parent) => Some(UNTYPED),
+                    _ => None,
+                }
+            }
+            Lang::Java => {
+                if n.kind() != "identifier" {
+                    return None;
+                }
+                match pk {
+                    "formal_parameter"
+                    | "enhanced_for_statement"
+                    | "catch_formal_parameter"
+                    | "resource"
+                        if is("name", parent) =>
+                    {
+                        Some(typed(field("type", parent), None))
+                    }
+                    "variable_declarator" if is("name", parent) => {
+                        let gp = parent.parent()?;
+                        (gp.kind() == "local_variable_declaration")
+                            .then(|| typed(field("type", gp), field("value", parent)))
+                    }
+                    "inferred_parameters" => Some(UNTYPED),
+                    "lambda_expression" if is("parameters", parent) => Some(UNTYPED),
+                    _ => None,
+                }
+            }
+            Lang::C | Lang::Cpp => {
+                if n.kind() != "identifier" {
+                    return None;
+                }
+                let (mut child, mut d) = (n, parent);
+                while matches!(
+                    d.kind(),
+                    "pointer_declarator"
+                        | "reference_declarator"
+                        | "array_declarator"
+                        | "init_declarator"
+                ) && d
+                    .child_by_field_name("declarator")
+                    .is_some_and(|x| x.id() == child.id())
+                {
+                    child = d;
+                    d = d.parent()?;
+                }
+                (matches!(
+                    d.kind(),
+                    "parameter_declaration" | "optional_parameter_declaration" | "declaration"
+                ) && d
+                    .child_by_field_name("declarator")
+                    .is_some_and(|x| x.id() == child.id()))
+                .then(|| typed(field("type", d), None))
+            }
+            _ => None,
+        }
+    }
+
+    /// What stands before the dot: the qualifier to resolve the member against, how it was found, and for a field
+    /// the type that owns it.
+    fn receiver(&self, op: Node) -> (&'a str, u8, &'a str) {
+        let t = self.text;
+        let ident = |k: &str| matches!(k, "identifier" | "simple_identifier");
+        match op.kind() {
+            k if ident(k) => {
+                let s = text_of(op, t);
+                match self.local(s) {
+                    Some(l) if l.ty.is_empty() => ("?", HOW_OPAQUE, ""),
+                    Some(l) => (l.ty, l.how, ""),
+                    None => (s, HOW_PLAIN, ""),
+                }
+            }
+            "field_expression"
+            | "selector_expression"
+            | "member_expression"
+            | "attribute"
+            | "field_access" => {
+                let name = last_ident(op, t);
+                if name.is_empty() {
+                    return ("?", HOW_OPAQUE, "");
+                }
+                let Some(base) = op.named_child(0) else {
+                    return (name, HOW_PLAIN, "");
+                };
+                let b = text_of(base, t);
+                if matches!(base.kind(), "self" | "this")
+                    || (ident(base.kind()) && SELVES.contains(&b))
+                {
+                    (name, HOW_FIELD, "self")
+                } else if ident(base.kind()) {
+                    match self.local(b) {
+                        Some(l) => (name, HOW_FIELD, l.ty),
+                        None => (name, HOW_PLAIN, ""),
+                    }
+                } else {
+                    (name, HOW_FIELD, "")
+                }
+            }
+            "call_expression"
+            | "call"
+            | "method_invocation"
+            | "await_expression"
+            | "try_expression"
+            | "reference_expression"
+            | "parenthesized_expression"
+            | "new_expression"
+            | "object_creation_expression"
+            | "struct_expression"
+            | "composite_literal"
+            | "unary_expression"
+            | "index_expression"
+            | "subscript_expression"
+            | "non_null_expression" => match infer(self.lang, op, t) {
+                Some((ty, how)) => (ty, how, ""),
+                None => ("?", HOW_OPAQUE, ""),
+            },
+            _ => (last_ident(op, t), HOW_PLAIN, ""),
+        }
+    }
+
     fn reference(&mut self, n: Node) {
         let t = self.text;
         let name = text_of(n, t);
-        if name.len() < 2 || name.len() > 80 {
-            return;
-        }
         if self
             .stack
             .last()
@@ -1072,8 +1386,40 @@ impl<'a> Walk<'a> {
             return;
         }
         let Some(parent) = n.parent() else { return };
+        if self.field_decl(n, parent) {
+            return;
+        }
+        if let Some((ty, how)) = self.binding(n, parent) {
+            let scope = self.stack.iter().rev().find(|o| o.callable);
+            if !SELVES.contains(&name)
+                && let Some(end) = scope.map(|o| o.end_byte)
+            {
+                self.locals.push(Local { name, ty, how, end });
+            }
+            return;
+        }
+        if name.len() < 2 || name.len() > 80 {
+            return;
+        }
         let pk = parent.kind();
+        if pk == "keyword_argument"
+            && parent
+                .child_by_field_name("name")
+                .is_some_and(|x| x.id() == n.id())
+        {
+            return;
+        }
         let mut qual = "";
+        let (mut how, mut owner) = (HOW_PLAIN, "");
+        let mut member_name = false;
+        let path = matches!(
+            pk,
+            "scoped_identifier"
+                | "scoped_type_identifier"
+                | "qualified_type"
+                | "qualified_identifier"
+                | "generic_function"
+        );
         let mut call = false;
         let member = matches!(
             pk,
@@ -1113,8 +1459,9 @@ impl<'a> Walk<'a> {
                 .is_some_and(|x| x.id() == n.id())
             {
                 call = true;
+                member_name = true;
                 if let Some(obj) = parent.child_by_field_name("object") {
-                    qual = last_ident(obj, t);
+                    (qual, how, owner) = self.receiver(obj);
                 }
             }
         } else if member {
@@ -1127,11 +1474,16 @@ impl<'a> Walk<'a> {
                 (Some(parent), !is_operand)
             };
             if is_name && let Some(outer) = outer {
+                member_name = true;
                 if let Some(op) = outer
                     .named_child(0)
                     .filter(|f| f.id() != n.id() && f.id() != parent.id())
                 {
-                    qual = last_ident(op, t);
+                    (qual, how, owner) = if path {
+                        (last_ident(op, t), HOW_PLAIN, "")
+                    } else {
+                        self.receiver(op)
+                    };
                 }
                 // the member expression as a whole is what gets called
                 let mut whole = outer;
@@ -1153,6 +1505,27 @@ impl<'a> Walk<'a> {
                         callish(p.kind()) && p.named_child(0).is_some_and(|f| f.id() == whole.id());
                 }
             }
+        } else if pk == "token_tree" {
+            // inside a macro's arguments there is no syntax tree, only tokens: name(..) is a call, a.name and
+            // a::name are members
+            call = n
+                .next_sibling()
+                .is_some_and(|x| x.kind() == "token_tree" && text_of(x, t).starts_with('('));
+            if let Some(sep) = n.prev_sibling()
+                && matches!(sep.kind(), "." | "::")
+            {
+                member_name = true;
+                match sep.prev_sibling() {
+                    Some(op) if matches!(op.kind(), "identifier" | "self" | "crate" | "super") => {
+                        (qual, how, owner) = if sep.kind() == "::" {
+                            (text_of(op, t), HOW_PLAIN, "")
+                        } else {
+                            self.receiver(op)
+                        };
+                    }
+                    _ => (qual, how) = ("?", HOW_OPAQUE),
+                }
+            }
         } else if callish(pk) {
             call = parent.named_child(0).is_some_and(|f| f.id() == n.id())
                 || parent
@@ -1171,12 +1544,26 @@ impl<'a> Walk<'a> {
                     .child_by_field_name("name")
                     .is_some_and(|f| f.id() == n.id());
         }
-        if qual == name {
-            qual = "";
+        if qual == name || qual.is_empty() {
+            (qual, how, owner) = ("", HOW_PLAIN, "");
+        }
+        // a plain use of a parameter or local is not a reference to any definition
+        if !member_name
+            && !path
+            && matches!(
+                n.kind(),
+                "identifier" | "simple_identifier" | "shorthand_property_identifier"
+            )
+            && self.local(name).is_some()
+        {
+            return;
         }
         let sym = self.stack.last().map_or(NONE, |o| o.sym);
-        let (name, qual) = (self.intern(name), self.intern(qual));
-        *self.refs.entry((sym, name, qual, call)).or_insert(0) += 1;
+        let (name, qual, owner) = (self.intern(name), self.intern(qual), self.intern(owner));
+        *self
+            .refs
+            .entry((sym, name, qual, call, how, owner))
+            .or_insert(0) += 1;
     }
 
     fn walk(&mut self, root: Node, acts: &[Act]) {
@@ -1190,6 +1577,9 @@ impl<'a> Walk<'a> {
                 .is_some_and(|o| o.end_byte <= n.start_byte())
             {
                 self.stack.pop();
+            }
+            while self.locals.last().is_some_and(|l| l.end <= n.start_byte()) {
+                self.locals.pop();
             }
             if n.is_named() {
                 match acts.get(n.kind_id() as usize).copied().unwrap_or(Act::None) {
@@ -1307,6 +1697,137 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// A name bound inside the enclosing function: a parameter, a local, a pattern binding.
+struct Local<'a> {
+    name: &'a str,
+    /// Its type when one is written or can be read off a constructor-like initialiser; empty otherwise.
+    ty: &'a str,
+    how: u8,
+    end: usize,
+}
+
+const UNTYPED: (&str, u8) = ("", HOW_OPAQUE);
+const SELVES: [&str; 3] = ["self", "this", "cls"];
+
+/// The name a type is known by: references, pointers and owning wrappers are looked through; containers and
+/// primitives have none.
+fn type_name<'a>(n: Node, t: &'a str) -> &'a str {
+    let mut cur = n;
+    for _ in 0..6 {
+        match cur.kind() {
+            "type_annotation" | "reference_type" | "pointer_type" | "dynamic_type"
+            | "abstract_type" | "parenthesized_type" => {
+                let next = cur.child_by_field_name("type").or_else(|| {
+                    cur.named_child_count()
+                        .checked_sub(1)
+                        .and_then(|i| cur.named_child(i))
+                });
+                match next {
+                    Some(c) => cur = c,
+                    None => return "",
+                }
+            }
+            "generic_type" => {
+                let Some(base) = cur.named_child(0) else {
+                    return "";
+                };
+                let name = last_ident(base, t);
+                let inner = cur
+                    .named_child(1)
+                    .filter(|_| {
+                        matches!(name, "Box" | "Rc" | "Arc" | "Ref" | "RefMut" | "Readonly")
+                    })
+                    .and_then(|a| a.named_child(0));
+                match inner {
+                    Some(c) => cur = c,
+                    None => return name,
+                }
+            }
+            "slice_type"
+            | "array_type"
+            | "map_type"
+            | "channel_type"
+            | "function_type"
+            | "tuple_type"
+            | "union_type"
+            | "primitive_type"
+            | "predefined_type"
+            | "unit_type"
+            | "never_type"
+            | "literal_type"
+            | "object_type"
+            | "struct_type"
+            | "interface_type"
+            | "intersection_type"
+            | "placeholder_type_specifier"
+            | "bounded_type" => return "",
+            _ => return last_ident(cur, t),
+        }
+    }
+    ""
+}
+
+/// The type an expression constructs, when its shape says so.
+fn infer<'a>(lang: Lang, v: Node, t: &'a str) -> Option<(&'a str, u8)> {
+    let mut v = v;
+    for _ in 0..4 {
+        match v.kind() {
+            "reference_expression"
+            | "try_expression"
+            | "await_expression"
+            | "parenthesized_expression"
+            | "unary_expression"
+            | "non_null_expression" => {
+                v = v.named_child(v.named_child_count().checked_sub(1)?)?;
+            }
+            "struct_expression" => {
+                let s = type_name(v.child_by_field_name("name")?, t);
+                return (!s.is_empty()).then_some((s, HOW_TYPED));
+            }
+            "composite_literal" | "object_creation_expression" => {
+                let s = type_name(v.child_by_field_name("type")?, t);
+                return (!s.is_empty()).then_some((s, HOW_TYPED));
+            }
+            "new_expression" => {
+                let s = last_ident(v.child_by_field_name("constructor")?, t);
+                return (!s.is_empty()).then_some((s, HOW_TYPED));
+            }
+            "call_expression" | "call" => {
+                let f = v.child_by_field_name("function")?;
+                let upper = |s: &str| s.starts_with(char::is_uppercase);
+                return match lang {
+                    Lang::Rust if f.kind() == "scoped_identifier" => {
+                        let ty = last_ident(f.child_by_field_name("path")?, t);
+                        let name = text_of(f.child_by_field_name("name")?, t);
+                        let makes = matches!(name, "new" | "default" | "open" | "create" | "load")
+                            || ["new_", "with_", "from_"]
+                                .iter()
+                                .any(|p| name.starts_with(p));
+                        (upper(ty) && makes).then_some((ty, HOW_GUESS))
+                    }
+                    Lang::Go => {
+                        let name = last_ident(f, t);
+                        let ty = name.strip_prefix("New")?;
+                        upper(ty).then_some((ty, HOW_GUESS))
+                    }
+                    Lang::Python => {
+                        let name = last_ident(f, t);
+                        upper(name).then_some((name, HOW_GUESS))
+                    }
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn is_left(gp: Node, list: Node) -> bool {
+    gp.child_by_field_name("left")
+        .is_some_and(|x| x.id() == list.id())
+}
+
 fn last_ident<'a>(n: Node, t: &'a str) -> &'a str {
     let mut cur = n;
     loop {
@@ -1388,6 +1909,8 @@ pub fn extract(parser: &mut Parser, path: &str, text: &str, size: u64, mtime: u6
         names: Vec::new(),
         name_ids: HashMap::new(),
         refs: HashMap::new(),
+        locals: Vec::new(),
+        fields: Vec::new(),
         imports: Vec::new(),
         seen_imports: HashMap::new(),
         comment: vec![false; line_starts.len()],
@@ -1406,15 +1929,22 @@ pub fn extract(parser: &mut Parser, path: &str, text: &str, size: u64, mtime: u6
     let mut refs: Vec<RawRef> = walk
         .refs
         .into_iter()
-        .map(|((sym, name, qual, call), count)| RawRef {
+        .map(|((sym, name, qual, call, how, owner), count)| RawRef {
             sym,
             name,
             qual,
             call,
             count,
+            how,
+            owner,
         })
         .collect();
-    refs.sort_by_key(|r| (r.sym, r.name, r.qual, r.call));
+    refs.sort_by_key(|r| (r.sym, r.name, r.qual, r.call, r.how, r.owner));
+    facts.fields = walk
+        .fields
+        .iter()
+        .map(|&(owner, name, ty)| RawField { owner, name, ty })
+        .collect();
     (
         facts.syms,
         facts.names,

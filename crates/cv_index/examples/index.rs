@@ -34,6 +34,50 @@ fn main() {
         .as_secs();
     let history = cv_index::git::history(&scan.root, now);
     let t_hist = t.elapsed();
+    if let Ok(want) = std::env::var("CV_REFS") {
+        // every definition with this name, what links to it, and the raw uses of the name per file
+        for (i, o) in index.syms.iter().enumerate() {
+            if o.short() != want {
+                continue;
+            }
+            let f = &index.files[o.file as usize];
+            println!(
+                "def {} {}:{} callers {}",
+                o.name,
+                f.path,
+                o.a,
+                calls.callers(i as u32).len()
+            );
+            for r in index.refs.iter().filter(|r| r.to == i as u32) {
+                let c = &index.syms[r.from as usize];
+                println!(
+                    "   <- {} {}:{}",
+                    c.name, index.files[c.file as usize].path, c.a
+                );
+            }
+        }
+        for f in &scan.facts {
+            for r in &f.refs {
+                if f.name_of(r.name) == want {
+                    let from = if r.sym == u32::MAX {
+                        "<file>"
+                    } else {
+                        &f.syms[r.sym as usize].name
+                    };
+                    println!(
+                        "use {} in {} qual '{}' call {} how {} owner '{}' x{}",
+                        f.path,
+                        from,
+                        f.name_of(r.qual),
+                        r.call,
+                        r.how,
+                        f.name_of(r.owner),
+                        r.count
+                    );
+                }
+            }
+        }
+    }
     let s = &scan.stats;
     println!(
         "{} [{}]  {} files ({} reused, {} parsed, {} skipped), {} lines, {} symbols",
@@ -47,12 +91,14 @@ fn main() {
         index.syms.len()
     );
     println!(
-        "refs {} (file-level {}), imports {}, names seen {}, unresolved {}, manifests {}",
+        "refs {} (file-level {}), imports {}, names seen {}, unresolved {}, by receiver type {}, outside types {}, manifests {}",
         index.refs.len(),
         index.file_refs.len(),
         index.imports.len(),
         index.seen_refs,
         index.unresolved,
+        index.typed,
+        index.external,
         scan.manifests.len()
     );
     println!(
@@ -70,6 +116,27 @@ fn main() {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+    }
+    // CV_ENTRIES=n lists the first n of every group with where each lives, to judge the groups by eye
+    if let Some(n) = std::env::var("CV_ENTRIES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        for (g, list) in &entries {
+            println!("{}:", g.title());
+            let step = (list.len() / n.max(1)).max(1);
+            for e in list.iter().step_by(step).take(n) {
+                let sym = &index.syms[e.sym as usize];
+                println!(
+                    "    {:<44} {:>5}  {}:{}{}",
+                    sym.name,
+                    e.reach,
+                    index.files[sym.file as usize].path,
+                    sym.a,
+                    if sym.public { "" } else { "  (private)" }
+                );
+            }
+        }
     }
     for (lang, st) in &index.langs {
         println!("  {:<12} {:?}", lang.name(), st);

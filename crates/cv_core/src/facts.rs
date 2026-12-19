@@ -27,6 +27,29 @@ pub struct RawRef {
     pub qual: u32,
     pub call: bool,
     pub count: u32,
+    /// What the qualifier is: one of the HOW_ constants.
+    pub how: u8,
+    /// For HOW_FIELD: index into FileFacts::names of the type that owns the field ('self' for the enclosing type), or NONE.
+    pub owner: u32,
+}
+
+/// The qualifier is the name as written: a module, a type, a global, or a value nothing is known about.
+pub const HOW_PLAIN: u8 = 0;
+/// The qualifier is the declared type of the receiver.
+pub const HOW_TYPED: u8 = 1;
+/// The qualifier is a type guessed from a constructor-like initialiser (Foo::new(), NewFoo(), Foo()).
+pub const HOW_GUESS: u8 = 2;
+/// The qualifier is a field name, read through a value whose type is RawRef::owner.
+pub const HOW_FIELD: u8 = 3;
+/// The receiver is a local value or an expression of unknown type: the qualifier says nothing.
+pub const HOW_OPAQUE: u8 = 4;
+
+/// A field declared with a nameable type: what lets a.field.method() find the method's type.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RawField {
+    pub owner: u32,
+    pub name: u32,
+    pub ty: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -53,6 +76,7 @@ pub struct FileFacts {
     pub syms: Vec<RawSym>,
     pub names: Vec<String>,
     pub refs: Vec<RawRef>,
+    pub fields: Vec<RawField>,
     pub imports: Vec<RawImport>,
 }
 
@@ -79,6 +103,7 @@ impl FileFacts {
             syms: Vec::new(),
             names: Vec::new(),
             refs: Vec::new(),
+            fields: Vec::new(),
             imports: Vec::new(),
         }
     }

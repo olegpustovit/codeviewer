@@ -88,7 +88,7 @@ fn go() {
     assert!(calls(&f, "Open", "cfg", "Load"));
     assert!(calls(&f, "Open", "fmt", "Println"));
     assert!(calls(&f, "Open", "", "Store"));
-    assert!(calls(&f, "Store.Close", "s", "flush"));
+    assert!(calls(&f, "Store.Close", "Store", "flush"));
     assert!(
         f.imports
             .iter()
@@ -207,7 +207,7 @@ fn java() {
     assert_eq!(sym(&f, "App").doc, "The app.");
     assert_eq!(sym(&f, "main").kind, SymKind::Method);
     assert!(sym(&f, "main").public && !sym(&f, "helper").public);
-    assert!(calls(&f, "main", "l", "load"));
+    assert!(calls(&f, "main", "Loader", "load"));
     assert!(calls(&f, "main", "", "helper"));
     assert!(calls(&f, "main", "", "Loader"));
     assert!(

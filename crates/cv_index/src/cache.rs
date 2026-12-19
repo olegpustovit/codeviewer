@@ -1,10 +1,10 @@
 //! The on-disk cache of per-file facts: one flat little-endian file per repository, rewritten whole.
 //! A file's entry is reused when its path, size and modification time are unchanged.
-use cv_core::facts::{FileFacts, RawImport, RawRef, RawSym};
+use cv_core::facts::{FileFacts, HOW_OPAQUE, RawField, RawImport, RawRef, RawSym};
 use cv_core::model::{Lang, Shape, SymKind};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 8] = b"cvfacts\x07";
+const MAGIC: &[u8; 8] = b"cvfacts\x0a";
 
 /// Where caches and notes live: the platform's per-user directory, never inside the repository being read.
 pub fn data_dir(kind: &str) -> PathBuf {
@@ -107,7 +107,8 @@ pub fn encode(facts: &[FileFacts]) -> Vec<u8> {
             .map(|f| {
                 200 + f.shapes.len() * 2
                     + f.syms.len() * 120
-                    + f.refs.len() * 17
+                    + f.refs.len() * 22
+                    + f.fields.len() * 12
                     + f.names.len() * 14
             })
             .sum(),
@@ -150,6 +151,14 @@ pub fn encode(facts: &[FileFacts]) -> Vec<u8> {
             w.u32(r.qual);
             w.u8(r.call as u8);
             w.u32(r.count);
+            w.u8(r.how);
+            w.u32(r.owner);
+        }
+        w.u32(f.fields.len() as u32);
+        for d in &f.fields {
+            w.u32(d.owner);
+            w.u32(d.name);
+            w.u32(d.ty);
         }
         w.u32(f.imports.len() as u32);
         for i in &f.imports {
@@ -213,14 +222,20 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<FileFacts>> {
         for _ in 0..count {
             names.push(r.str()?);
         }
-        let count = r.count(17)?;
+        let count = r.count(22)?;
         let mut refs = Vec::with_capacity(count);
         for _ in 0..count {
             let (sym, name, qual) = (r.u32()?, r.u32()?, r.u32()?);
             let call = r.u8()? != 0;
             let count = r.u32()?;
+            let how = r.u8()?;
+            let owner = r.u32()?;
             let in_range = |i: u32| i == u32::MAX || (i as usize) < names.len();
-            if !in_range(name) || !in_range(qual) || (sym != u32::MAX && sym as usize >= syms.len())
+            if !in_range(name)
+                || !in_range(qual)
+                || !in_range(owner)
+                || how > HOW_OPAQUE
+                || (sym != u32::MAX && sym as usize >= syms.len())
             {
                 return None;
             }
@@ -230,7 +245,25 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<FileFacts>> {
                 qual,
                 call,
                 count,
+                how,
+                owner,
             });
+        }
+        let count = r.count(12)?;
+        let mut fields = Vec::with_capacity(count);
+        for _ in 0..count {
+            let d = RawField {
+                owner: r.u32()?,
+                name: r.u32()?,
+                ty: r.u32()?,
+            };
+            if [d.owner, d.name, d.ty]
+                .iter()
+                .any(|&i| i as usize >= names.len())
+            {
+                return None;
+            }
+            fields.push(d);
         }
         let count = r.count(8)?;
         let mut imports = Vec::with_capacity(count);
@@ -261,6 +294,7 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<FileFacts>> {
             syms,
             names,
             refs,
+            fields,
             imports,
         });
     }

@@ -1,8 +1,10 @@
 //! Turns per-file facts into one index: the directory tree, global symbol ids, imports mapped to files and
 //! directories, and name references resolved to definitions by locality (container, import, file, package).
-use crate::facts::{FileFacts, Manifest, ManifestKind};
+use crate::facts::{
+    FileFacts, HOW_FIELD, HOW_GUESS, HOW_OPAQUE, HOW_PLAIN, HOW_TYPED, Manifest, ManifestKind,
+};
 use crate::model::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Input<'a> {
     pub root: &'a str,
@@ -508,6 +510,31 @@ pub fn resolve(input: &Input) -> Index {
     let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
     let mut file_edges: HashMap<(u32, u32), u32> = HashMap::new();
     let mut scored: Vec<(i32, u32)> = Vec::new();
+    let mut maybe = vec![false; index.syms.len()];
+    let mut sure: Vec<(u32, u32)> = Vec::new();
+    // what a field holds: by owning type, and by field name alone when every declaration agrees
+    let mut field_types: HashMap<(&str, &str), &str> = HashMap::new();
+    let mut field_any: HashMap<&str, &str> = HashMap::new();
+    for f in facts {
+        for d in &f.fields {
+            let (owner, name, ty) = (f.name_of(d.owner), f.name_of(d.name), f.name_of(d.ty));
+            field_types.insert((owner, name), ty);
+            field_any
+                .entry(name)
+                .and_modify(|e| {
+                    if *e != ty {
+                        *e = "";
+                    }
+                })
+                .or_insert(ty);
+        }
+    }
+    let type_names: HashSet<&str> = index
+        .syms
+        .iter()
+        .filter(|s| s.kind.is_type() || s.kind == SymKind::Impl)
+        .map(container_name)
+        .collect();
     for (fi, f) in facts.iter().enumerate() {
         let fi = fi as u32;
         let file = &index.files[fi as usize];
@@ -518,19 +545,56 @@ pub fn resolve(input: &Input) -> Index {
                 continue;
             };
             index.seen_refs += 1;
-            let qual = f.name_of(r.qual);
+            let mut qual = f.name_of(r.qual);
             let from = if r.sym == NONE {
                 NONE
             } else {
                 file.sym0 + r.sym
             };
-            let alias_target = if qual.is_empty() {
+            let mut how = r.how;
+            if how == HOW_FIELD {
+                let owner = f.name_of(r.owner);
+                let owner = if SELF_NAMES.contains(&owner) {
+                    self_type(&index, from)
+                } else {
+                    owner
+                };
+                let ty = field_types
+                    .get(&(owner, qual))
+                    .or_else(|| field_any.get(qual))
+                    .copied()
+                    .unwrap_or("");
+                if ty.is_empty() {
+                    how = HOW_PLAIN;
+                } else {
+                    (qual, how) = (ty, HOW_TYPED);
+                }
+            }
+            if SELF_NAMES.contains(&qual) {
+                how = HOW_PLAIN;
+            }
+            if matches!(how, HOW_TYPED | HOW_GUESS) && !type_names.contains(qual) {
+                if how == HOW_TYPED && qual.len() > 2 {
+                    // a method of a type defined outside the repository (the standard library, a dependency)
+                    index.external += 1;
+                    continue;
+                }
+                how = HOW_OPAQUE;
+            }
+            let opaque = how == HOW_OPAQUE;
+            let typed = matches!(how, HOW_TYPED | HOW_GUESS);
+            let alias_target = if qual.is_empty() || opaque {
                 None
             } else {
                 aliases[fi as usize].get(qual).copied()
             };
             let name_target = aliases[fi as usize].get(name).copied();
             let self_qual = SELF_NAMES.contains(&qual);
+            let self_ty = if self_qual {
+                self_type(&index, from)
+            } else {
+                ""
+            };
             let from_top = if from == NONE {
                 NONE
             } else {
@@ -541,7 +605,14 @@ pub fn resolve(input: &Input) -> Index {
             for &c in cands {
                 let cs = &index.syms[c as usize];
                 let cf = &index.files[cs.file as usize];
-                if cf.lang.family() != family || c == from {
+                if c == from {
+                    continue;
+                }
+                if cf.lang.family() != family {
+                    // a long name called from another language is most likely a foreign-function call
+                    if r.call && name.len() >= 8 {
+                        maybe[c as usize] = true;
+                    }
                     continue;
                 }
                 // a symbol does not refer to its own container by using a member name, nor to its own members' definitions
@@ -550,19 +621,20 @@ pub fn resolve(input: &Input) -> Index {
                 }
                 in_family += 1;
                 let mut score = 0i32;
-                if !qual.is_empty() {
+                if !qual.is_empty() && !opaque {
                     let container = if cs.parent != NONE {
-                        short_name(&index.syms[cs.parent as usize].name)
+                        container_name(&index.syms[cs.parent as usize])
                     } else {
                         ""
                     };
                     let own = &cs.name[..cs.name.len() - name.len()];
                     let own = own.trim_end_matches(['.', ':']);
-                    if container == qual
-                        || (!own.is_empty() && short_name(own) == qual)
-                        || (cs.parent != NONE
-                            && index.syms[cs.parent as usize].name.ends_with(qual)
-                            && index.syms[cs.parent as usize].kind == SymKind::Impl)
+                    let own = if own.is_empty() { "" } else { short_name(own) };
+                    if container == qual || own == qual {
+                        score += 1000;
+                    }
+                    // self.method() where the method sits in another block or file of the same type
+                    if self_qual && !self_ty.is_empty() && (container == self_ty || own == self_ty)
                     {
                         score += 1000;
                     }
@@ -577,7 +649,12 @@ pub fn resolve(input: &Input) -> Index {
                     score += 400;
                 }
                 if cs.file == fi {
-                    score += 300;
+                    // a bare name defined in this very file is that definition, whatever else is imported
+                    score += if qual.is_empty() && cs.kind != SymKind::Method {
+                        720
+                    } else {
+                        300
+                    };
                 } else if cf.dir == file.dir {
                     score += if matches!(f.lang, Lang::Go | Lang::Java | Lang::Swift) {
                         260
@@ -637,6 +714,10 @@ pub fn resolve(input: &Input) -> Index {
             }
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             let best = scored[0].0;
+            if typed && best >= 1000 {
+                // the receiver's type is known and has this member: nothing else is a candidate
+                scored.retain(|s| s.0 >= 1000);
+            }
             let local = best >= 190;
             let ties = scored.iter().take_while(|s| s.0 == best).count();
             let accept = if local {
@@ -646,9 +727,19 @@ pub fn resolve(input: &Input) -> Index {
             };
             if !accept {
                 index.unresolved += 1;
+                // any of them may be the one meant: none can be called unused
+                for &(_, c) in &scored {
+                    maybe[c as usize] = true;
+                }
                 continue;
             }
+            if typed && best >= 1000 {
+                index.typed += 1;
+            }
             for &(_, to) in scored.iter().take(if local { ties.min(2) } else { 1 }) {
+                if best >= 500 && ties == 1 && from != NONE {
+                    sure.push((from, to));
+                }
                 if from == NONE {
                     *file_edges.entry((fi, to)).or_insert(0) += r.count;
                 } else if to != from && (r.call || !is_ancestor(&index, to, from)) {
@@ -657,6 +748,10 @@ pub fn resolve(input: &Input) -> Index {
             }
         }
     }
+    index.maybe_called = maybe;
+    sure.sort_unstable();
+    sure.dedup();
+    index.sure = sure;
     index.refs = edges
         .into_iter()
         .map(|((from, to), weight)| Ref { from, to, weight })
@@ -668,6 +763,27 @@ pub fn resolve(input: &Input) -> Index {
         .collect();
     index.file_refs.sort_by_key(|a| (a.from, a.to));
     index
+}
+
+/// The type name a symbol stands for as a container: 'Foo' for struct Foo, for impl Foo and for impl Trait for Foo.
+fn container_name(s: &Sym) -> &str {
+    let name = s.name.rsplit(' ').next().unwrap_or(&s.name);
+    short_name(name)
+}
+
+/// The type whose member the symbol is: what 'self' means inside it.
+fn self_type(index: &Index, mut s: u32) -> &str {
+    while s != NONE {
+        let sym = &index.syms[s as usize];
+        if sym.kind.is_type() || sym.kind == SymKind::Impl {
+            return container_name(sym);
+        }
+        if let Some(i) = sym.name.rfind(['.', ':']) {
+            return short_name(sym.name[..i].trim_end_matches(['.', ':']));
+        }
+        s = sym.parent;
+    }
+    ""
 }
 
 fn is_ancestor(index: &Index, anc: u32, mut s: u32) -> bool {
@@ -764,6 +880,8 @@ pub mod testing {
                 qual: q,
                 call,
                 count: 1,
+                how: HOW_PLAIN,
+                owner: NONE,
             });
             self
         }

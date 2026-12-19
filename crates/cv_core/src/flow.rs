@@ -15,6 +15,9 @@ pub struct Calls {
     pub hub_at: usize,
     /// Whether enough cross-package calls agree with imports for the import check to be trusted.
     pub gated: bool,
+    /// Per symbol: something refers to it without being a believed call: a call from a file that does not import
+    /// it, a use as a value, a mention from top-level code.
+    doubted: Vec<bool>,
     pub dropped: u32,
     pub edges: u32,
 }
@@ -124,7 +127,8 @@ impl Calls {
                     continue;
                 }
                 let fb = index.syms[b as usize].file;
-                let ok = sees(fa, fb);
+                // a call linked through the receiver's type or a qualifier needs no import to be believed
+                let ok = sees(fa, fb) || index.sure.binary_search(&(a, b)).is_ok();
                 if fa != fb && index.files[fa as usize].dir != index.files[fb as usize].dir {
                     total += 1;
                     pass += ok as u32;
@@ -137,17 +141,25 @@ impl Calls {
             out: vec![Vec::new(); n],
             inn: vec![Vec::new(); n],
             hub: vec![false; n],
+            doubted: vec![false; n],
             gated,
             ..Calls::default()
         };
         for (a, b, ok) in raw {
             if gated && !ok {
                 calls.dropped += 1;
+                calls.doubted[b as usize] = true;
                 continue;
             }
             calls.out[a as usize].push(b);
             calls.inn[b as usize].push(a);
             calls.edges += 1;
+        }
+        // a function passed as a value, or named from top-level code (a macro body, a table), is used too
+        for r in index.refs.iter().chain(&index.file_refs) {
+            if r.from != r.to {
+                calls.doubted[r.to as usize] = true;
+            }
         }
         let mut fan: Vec<usize> = calls.inn.iter().map(Vec::len).filter(|&l| l > 0).collect();
         fan.sort_unstable();
@@ -220,13 +232,29 @@ impl Calls {
                 continue;
             }
             let callers = self.inn[i].len();
+            let script = f.path.ends_with("build.rs")
+                || f.path.split('/').any(|p| {
+                    matches!(
+                        p,
+                        "benches" | "bench" | "examples" | "example" | "testdata" | "fixtures"
+                    )
+                });
             let group = if o.short() == "main" {
+                if f.path.ends_with("build.rs") {
+                    continue;
+                }
                 Group::Programs
             } else if callers <= 2 && HTTP.iter().any(|p| o.sig.contains(p)) {
                 Group::Http
             } else if callers <= 2 && CLI.iter().any(|p| o.sig.contains(p)) {
                 Group::Commands
-            } else if callers == 0 && (o.public || o.depth == 0) {
+            } else if callers == 0
+                && (o.public || o.depth == 0)
+                && !script
+                && !index.maybe_called.get(i).copied().unwrap_or(false)
+                && !self.doubted[i]
+                && !answers_an_interface(index, o)
+            {
                 Group::Uncalled
             } else {
                 continue;
@@ -527,6 +555,45 @@ pub fn chart(index: &Index, view: &View, calls: &Calls, levels: &Levels, max_row
     chart.links.sort_unstable();
     chart.rows = rows;
     chart
+}
+
+/// Methods the language calls through an interface the call site never names: a trait implementation, or a
+/// method with one of the standard library's interface names.
+fn answers_an_interface(index: &Index, o: &Sym) -> bool {
+    const WELL_KNOWN: [&str; 24] = [
+        "Error",
+        "String",
+        "Write",
+        "Read",
+        "Close",
+        "ServeHTTP",
+        "Len",
+        "Less",
+        "Swap",
+        "MarshalJSON",
+        "UnmarshalJSON",
+        "MarshalText",
+        "UnmarshalText",
+        "RoundTrip",
+        "Unwrap",
+        "Is",
+        "As",
+        "Scan",
+        "Value",
+        "Format",
+        "GoString",
+        "Seek",
+        "Flush",
+        "toString",
+    ];
+    if o.kind != SymKind::Method && o.parent == NONE {
+        return false;
+    }
+    let in_trait_impl = o.parent != NONE && {
+        let p = &index.syms[o.parent as usize];
+        p.kind == SymKind::Impl && p.name.contains(" for ")
+    };
+    in_trait_impl || (o.kind == SymKind::Method && WELL_KNOWN.contains(&o.short()))
 }
 
 #[cfg(test)]

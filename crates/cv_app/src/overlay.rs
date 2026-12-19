@@ -413,9 +413,10 @@ fn project(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
         cw,
         "references",
         txt!(
-            "{} resolved, {} names too ambiguous to link",
+            "{} resolved, {} too ambiguous to link, {} on outside types",
             w.index.refs.len() + w.index.file_refs.len(),
-            w.index.unresolved
+            w.index.unresolved,
+            w.index.external
         )
         .as_str(),
         0,

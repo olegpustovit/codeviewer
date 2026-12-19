@@ -347,6 +347,14 @@ pub struct Index {
     /// Names that had candidates but were left unresolved (too ambiguous), and all name references seen.
     pub unresolved: u64,
     pub seen_refs: u64,
+    /// Member uses whose receiver has a declared type defined outside the repository.
+    pub external: u64,
+    /// Per symbol: some call site that could not be linked may be calling it.
+    pub maybe_called: Vec<bool>,
+    /// Symbol pairs (from, to), sorted, linked on strong evidence: the receiver's type, a qualifier, an import of the name.
+    pub sure: Vec<(u32, u32)>,
+    /// Member uses linked through the receiver's known type (declared, constructed, or a typed field).
+    pub typed: u64,
 }
 
 impl Index {
