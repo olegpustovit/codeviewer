@@ -169,6 +169,6 @@ whole test suite, 80 tests including four that open a window, takes 4 s of test 
 
 `crates/` the three crates; `assets/fonts/` Schibsted Grotesk and Spline Sans Mono with their OFL licences;
 `docs/` screenshots; `prototype/` the web prototype this was built from, for reference; `tools/` the checks and the
-screenshot script; `pxui/` the submodule. Work goes straight to `main`.
+screenshot script; `pxui/` the submodule. Work goes straight to `dev`.
 
 codeviewer is available under the [MIT license](LICENSE). The bundled fonts are under the SIL Open Font License.

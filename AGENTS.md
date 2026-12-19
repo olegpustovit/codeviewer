@@ -13,7 +13,7 @@ AGENTS.md and gate; codeviewer depends on its public, host and open crates by pa
 - Never name a crate under `pxui/crates/private`. `tools/check-deps.sh` refuses it.
 - If PXUI lacks something or is slow, fix PXUI, following pxui/AGENTS.md and its full gate; then commit the new
   pointer here. `tools/check-pxui-remote.sh` refuses a pointer that is not on the PXUI remote.
-- No hosted CI, no pull requests: validate with `make check` and push to `main`.
+- No hosted CI, no pull requests: validate with `make check` and push to `dev`.
 
 ## Rules
 
