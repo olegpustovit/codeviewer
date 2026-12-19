@@ -1,0 +1,19 @@
+[package]
+name = "cv_app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "codeviewer"
+path = "src/main.rs"
+
+[dependencies]
+cv_core = { path = "../cv_core" }
+input = { path = "../../pxui/crates/open/input" }
+pxui = { path = "../../pxui/crates/public/pxui", features = ["static"] }
+pxui_host = { path = "../../pxui/crates/host/pxui_host", features = ["static"] }
+pxui_sdl = { path = "../../pxui/crates/open/pxui_sdl" }
+
+[lints]
+workspace = true

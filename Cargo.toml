@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+exclude = ["pxui"]
+default-members = ["crates/cv_app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+
+# Same shape as rays: debug runs must be fast too, so opt-level 1 and no debuginfo for our own crates.
+[profile.dev]
+opt-level = 1
+debug = 0
+incremental = true
+codegen-units = 256
+overflow-checks = true
+
+# Everything that is not ours (the pxui engine, cosmic-text, the tree-sitter runtime and grammars) is built once
+# and never again in the edit loop, so it is built optimised: the debug app then indexes and draws at near release speed.
+[profile.dev.package."*"]
+opt-level = 3
+
+# The indexer's hot loops (walking syntax trees, resolving names) run on every start of a debug build.
+[profile.dev.package.cv_index]
+opt-level = 2
+[profile.dev.package.cv_core]
+opt-level = 2
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+debug = "line-tables-only"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
