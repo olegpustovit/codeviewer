@@ -1,86 +1,305 @@
-use pxui::{geom::{Rect, Rgba}, Fill, FontData, FrameIn, Label, Node, Point, Size, TextSpan, ThemeHandle, Ui, UiDesc};
+//! codeviewer: a read-only, language-agnostic code browser. One window, four panels over one selection.
+mod app;
+mod chrome;
+mod draw;
+mod flow;
+mod map;
+mod overlay;
+mod script;
+mod source;
+mod tree;
+mod world;
+
+use app::{App, Panel, Region, BOTTOM, TOP};
+use pxui::geom::{Rect, Rgba};
+use pxui::{Flags, FontData, FrameIn, Node, Paint, Size, ThemeHandle, Ui, UiDesc};
 use pxui_host::{Events, Graphics, Platform, Window};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc::channel;
 use std::time::Instant;
 
-fn main() {
-    let shot = std::env::var("CV_SHOT").ok();
-    let fonts = [
-        FontData(include_bytes!("../../../assets/fonts/SchibstedGrotesk-Regular.ttf")),
-        FontData(include_bytes!("../../../assets/fonts/SchibstedGrotesk-Medium.ttf")),
-        FontData(include_bytes!("../../../assets/fonts/SchibstedGrotesk-SemiBold.ttf")),
-        FontData(include_bytes!("../../../assets/fonts/SchibstedGrotesk-Bold.ttf")),
-        FontData(include_bytes!("../../../assets/fonts/SplineSansMono-Regular.ttf")),
-        FontData(include_bytes!("../../../assets/fonts/SplineSansMono-Medium.ttf")),
-        FontData(include_bytes!("../../../assets/fonts/SplineSansMono-SemiBold.ttf")),
-    ];
-    let mut window = Window::open_with("codeviewer", 1200, 800, true, shot.is_some(), true).expect("window");
-    let mut ui = Ui::new(&UiDesc::DEFAULT.fonts(&fonts)).expect("ui");
+/// Counts heap allocations made on the window thread, so "no allocation per frame" is measured, not assumed.
+#[allow(unsafe_code)]
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub struct Counting;
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    thread_local! { static WINDOW_THREAD: Cell<bool> = const { Cell::new(false) }; }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if WINDOW_THREAD.try_with(Cell::get).unwrap_or(false) {
+                COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            if WINDOW_THREAD.try_with(Cell::get).unwrap_or(false) {
+                COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+            unsafe { System.realloc(ptr, layout, size) }
+        }
+    }
+
+    pub fn this_is_the_window_thread() {
+        WINDOW_THREAD.with(|w| w.set(true));
+    }
+    pub fn count() -> u64 {
+        COUNT.load(Ordering::Relaxed)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: counting::Counting = counting::Counting;
+
+pub fn allocations() -> u64 {
+    counting::count()
+}
+
+fn wake() {
+    pxui_sdl::wake();
+}
+
+extern "C" fn wake_c() {
+    pxui_sdl::wake();
+}
+
+const FONTS: [&[u8]; 7] = [
+    include_bytes!("../../../assets/fonts/SchibstedGrotesk-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/SchibstedGrotesk-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/SchibstedGrotesk-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/SchibstedGrotesk-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/SplineSansMono-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/SplineSansMono-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/SplineSansMono-SemiBold.ttf"),
+];
+
+fn theme(dark: bool) -> ThemeHandle {
+    let pal = cv_core::color::Palette::of(dark);
     let mut tokens = pxui::theme::Tokens::DEFAULT;
-    tokens.panel = Rgba::rgb(248, 247, 244);
-    tokens.foreground = Rgba::rgb(17, 18, 22);
+    tokens.panel = draw::c(pal.bg);
+    tokens.foreground = draw::c(pal.text);
+    tokens.control = draw::c(pal.panel);
+    tokens.input = draw::c(pal.panel);
+    tokens.track = draw::c(pal.line2);
+    tokens.accent = draw::c(pal.accent);
+    tokens.dark = dark;
     let mut theme = ThemeHandle::from_tokens(tokens);
     theme.animate_swap(false);
-    ui.set_theme(&theme).expect("theme");
-    let mut graphics = Graphics::open(&mut window, &mut ui).expect("graphics");
+    theme
+}
+
+impl App {
+    fn paint(&mut self, region: Region, p: &mut Paint, r: Rect) {
+        match region {
+            Region::Top => chrome::top(self, p, r),
+            Region::Bottom => chrome::bottom(self, p, r),
+            Region::Panel(Panel::Tree) => tree::paint(self, p, r),
+            Region::Panel(Panel::Map) => map::paint(self, p, r),
+            Region::Panel(Panel::Flow) => flow::paint(self, p, r),
+            Region::Panel(Panel::Source) => source::paint(self, p, r),
+            Region::Overlay => overlay::paint(self, p, r),
+        }
+    }
+}
+
+fn region(ui: &mut Ui, app: &Rc<RefCell<App>>, key: &'static str, r: Rect, which: Option<Region>) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let node = ui.node(key, Node::DEFAULT.at(r.x, r.y).w(Size::Px(r.w)).h(Size::Px(r.h)).flags(Flags::CLIP));
+    let app = app.clone();
+    ui.canvas(&node, move |p, rect| {
+        let mut app = app.borrow_mut();
+        match which {
+            Some(region) => app.paint(region, p, rect),
+            None => chrome::ground(&mut app, p, rect),
+        }
+    });
+}
+
+fn build(ui: &mut Ui, app: &Rc<RefCell<App>>, w: f32, h: f32) {
+    let (rects, panels, resize, again) = {
+        let mut a = app.borrow_mut();
+        a.layout(w, h);
+        a.hits.clear();
+        (a.rects, a.panels, a.cursor_resize, a.animating)
+    };
+    if resize {
+        ui.request_cursor(pxui::ui::Cursor::HorizontalResize);
+    }
+    if again {
+        ui.repaint_after(0.0);
+    }
+    ui.stack(Node::stack().w(Size::Grow).h(Size::Grow), |ui| {
+        region(ui, app, "ground", Rect::new(0.0, 0.0, w, h), None);
+        for panel in Panel::ALL {
+            if panels[panel as usize] {
+                region(ui, app, panel.name(), rects[panel as usize], Some(Region::Panel(panel)));
+            }
+        }
+        region(ui, app, "top", Rect::new(0.0, 0.0, w, TOP), Some(Region::Top));
+        region(ui, app, "bottom", Rect::new(0.0, h - BOTTOM, w, BOTTOM), Some(Region::Bottom));
+        region(ui, app, "overlay", Rect::new(0.0, 0.0, w, h), Some(Region::Overlay));
+    });
+}
+
+struct Args {
+    root: PathBuf,
+    shot: Option<String>,
+    script: String,
+    size: (i64, i64),
+    dark: Option<bool>,
+    cache: bool,
+    bench: bool,
+}
+
+fn args() -> Args {
+    let mut a = Args { root: PathBuf::from("."), shot: None, script: String::new(), size: (1440, 900), dark: None, cache: true, bench: false };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--shot" => a.shot = it.next(),
+            "--script" => a.script = it.next().unwrap_or_default(),
+            "--size" => {
+                if let Some((w, h)) = it.next().as_deref().and_then(|s| s.split_once('x')) {
+                    a.size = (w.parse().unwrap_or(1440), h.parse().unwrap_or(900));
+                }
+            }
+            "--dark" => a.dark = Some(true),
+            "--light" => a.dark = Some(false),
+            "--no-cache" => a.cache = false,
+            "--bench" => a.bench = true,
+            "--help" | "-h" => {
+                println!("usage: codeviewer [directory] [--light|--dark] [--no-cache]\n       codeviewer <directory> --shot out.png [--size 1440x900] [--script 'select:name; zoom:12']\n       codeviewer <directory> --bench");
+                std::process::exit(0);
+            }
+            other => a.root = PathBuf::from(other),
+        }
+    }
+    a
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("codeviewer: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let started = Instant::now();
+    let args = args();
+    counting::this_is_the_window_thread();
+    let err = |e: pxui::Error| format!("{e:?}");
+    let headless = args.shot.is_some() || args.bench;
+
+    // the repository is read on another thread from the first instant; the window opens meanwhile
+    let (job_tx, job_rx) = channel();
+    let (msg_tx, msg_rx) = channel();
+    let (root, cache) = (args.root.clone(), args.cache);
+    std::thread::Builder::new().name("index".into()).spawn(move || world::worker(root, cache, job_rx, msg_tx, wake)).map_err(|e| e.to_string())?;
+
+    let title = format!("{} — codeviewer", args.root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default());
+    let mut window = Window::open_with(&title, args.size.0, args.size.1, true, headless, true).map_err(|e| format!("{e:?}"))?;
+    let fonts = FONTS.map(FontData);
+    let mut ui = Ui::new(&UiDesc::DEFAULT.fonts(&fonts)).map_err(err)?;
+    let preferences = if headless { None } else { window.preferences(wake_c).ok() };
+    let system_dark = |p: &Option<pxui_sdl::Preferences>| p.as_ref().map(|p| p.snapshot().appearance == 2);
+    let mut dark = args.dark.or(system_dark(&preferences)).unwrap_or(false);
+    ui.set_theme(&theme(dark)).map_err(err)?;
+    let mut graphics = Graphics::open(&mut window, &mut ui).map_err(err)?;
     let mut platform = Platform::default();
     let mut encoded = Events::default();
-    let mut events = Vec::new();
-    let mut frames = 0;
+    let mut events: Vec<input::Event> = Vec::new();
+    let app = Rc::new(RefCell::new(App::new(job_tx, dark)));
+    let mut script = script::Script::new(&args.script, args.shot.clone(), args.bench);
+    let mut frames = 0u64;
+
     loop {
         events.clear();
-        if !platform.pump(&mut window, &mut events).expect("pump") { break; }
+        if !platform.pump(&mut window, &mut events).map_err(err)? {
+            break;
+        }
+        // the system appearance, unless one was forced
+        if args.dark.is_none() {
+            if let Some(now_dark) = system_dark(&preferences) {
+                if now_dark != dark {
+                    dark = now_dark;
+                    ui.set_theme(&theme(dark)).map_err(err)?;
+                }
+            }
+        }
         let (w, h) = window.size();
-        let wire = encoded.encode(&events);
-        let input = FrameIn::new(w as f32, h as f32).scale(window.scale() as f32).time(window.time()).events(wire);
-        let t0 = Instant::now();
-        ui.frame(&input, &mut |ui: &mut Ui| {
-            ui.column(Node::column().w(Size::Grow).h(Size::Grow), |ui| {
-                ui.label("pxui spike", Label::BODY.size(25.0).weight(700));
-                ui.label("medium 13.5 label", Label::BODY.size(13.5).weight(500));
-                ui.label("mono 12.5 fn main() { let x = 0; }", Label::BODY.font(4).size(12.5));
-                let node = ui.node("canvas", Node::DEFAULT.w(Size::Grow).h(Size::Grow));
-                ui.canvas(&node, |p, r| {
-                    let t = Instant::now();
-                    p.fill(Rect::new(r.x + 10.0, r.y + 10.0, 300.0, 200.0), Fill::new(Rgba::rgb(98, 150, 224)));
-                    for (i, wt) in [400u16, 500, 600, 700].iter().enumerate() {
-                        p.text(Point::new(r.x + 20.0, r.y + 20.0 + i as f32 * 22.0), Label::BODY.size(15.0).weight(*wt), 0.0, "Schibsted Grotesk weight test");
-                        p.text(Point::new(r.x + 340.0, r.y + 20.0 + i as f32 * 22.0), Label::BODY.font(4).size(13.0).weight(*wt), 0.0, "Spline Sans Mono fn weight()");
-                    }
-                    let line = "    pub fn layout(&mut self, index: &Index) -> Vec<Rect> { // comment";
-                    let spans = [TextSpan::new(4, 7).color(Rgba::rgb(150, 43, 92)), TextSpan::new(8, 10).color(Rgba::rgb(150, 43, 92)), TextSpan::new(11, 17).color(Rgba::rgb(126, 81, 9))];
-                    let mut n = 0;
-                    for size in [4.0f32, 5.0, 6.0, 7.5, 9.0, 10.0, 12.5] {
-                        for row in 0..30 {
-                            let y = r.y + 230.0 + n as f32;
-                            let _ = p.text_spans(Point::new(r.x + 20.0, y), Label::BODY.font(4).size(size), 0.0, line, &spans);
-                            let mut x = r.x + 620.0;
-                            for ch in line.chars() {
-                                if ch != ' ' { p.icon((x, y), 4, size, ch, Rgba::rgb(17, 18, 22)); }
-                                x += size * 0.6;
-                            }
-                            n += (size * 1.28) as i32;
-                            let _ = row;
-                        }
-                    }
-                    eprintln!("canvas {:?}", t.elapsed());
-                });
-            });
-        }).expect("frame");
-        let build = t0.elapsed();
-        platform.apply(&mut window, &ui).expect("apply");
-        if let Some(path) = &shot {
-            frames += 1;
-            if frames == 3 {
-                let (w, h, px) = graphics.screenshot(&mut window, &ui).expect("screenshot");
-                std::fs::write(path, cv_core::png::encode(w, h, &px)).expect("write");
-                eprintln!("shot {w}x{h} build {build:?}");
+        let time = window.time();
+        {
+            let mut a = app.borrow_mut();
+            a.pal = cv_core::color::Palette::of(script.dark.unwrap_or(dark));
+            while let Ok(msg) = msg_rx.try_recv() {
+                if matches!(msg, world::Msg::World(_)) && a.opened_ms == 0.0 {
+                    a.opened_ms = started.elapsed().as_secs_f64() * 1e3;
+                }
+                a.receive(msg);
+            }
+            a.now = time;
+            a.events(&events);
+            script.step(&mut a, &mut events);
+            a.animating = a.tick(time);
+            if a.quit {
                 break;
+            }
+        }
+        if let Some(forced) = script.dark.take_if(|d| *d != dark) {
+            dark = forced;
+            ui.set_theme(&theme(dark)).map_err(err)?;
+            app.borrow_mut().pal = cv_core::color::Palette::of(dark);
+        }
+        let wire = encoded.encode(&events);
+        let input = FrameIn::new(w as f32, h as f32).scale(window.scale() as f32).time(time).events(wire);
+        let before = allocations();
+        let t0 = Instant::now();
+        ui.frame(&input, &mut |ui: &mut Ui| build(ui, &app, w as f32, h as f32)).map_err(err)?;
+        let build_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let frame_allocs = allocations() - before;
+        platform.apply(&mut window, &ui).map_err(|e| format!("{e:?}"))?;
+        frames += 1;
+        {
+            let mut a = app.borrow_mut();
+            a.frame_ms = build_ms as f32;
+            a.allocs = frame_allocs;
+            if a.world.is_some() && a.first_frame_ms == 0.0 && a.fitted {
+                a.first_frame_ms = started.elapsed().as_secs_f64() * 1e3;
+            }
+            if a.wants_text() {
+                // our own text entry: ask the platform for text events while it is open
+                let _ = window.set_text_input(Some(((w / 2 - 200, 120, 400, 30), 0)));
+            }
+        }
+        if headless {
+            let t1 = Instant::now();
+            let done = script.after_frame(&mut app.borrow_mut(), &mut graphics, &mut window, &ui, build_ms, frame_allocs)?;
+            let _ = t1;
+            if done {
+                break;
+            }
+            // headless runs do not wait for the display; they wait only for the worker
+            if script.waiting(&app.borrow()) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
             continue;
         }
-        let t1 = Instant::now();
-        graphics.draw(&mut window, &ui, None).expect("draw");
-        eprintln!("build {build:?} draw {:?}", t1.elapsed());
+        graphics.draw(&mut window, &ui, None).map_err(err)?;
+        let _ = Rgba::rgb(0, 0, 0);
         window.wait(ui.repaint_at());
     }
+    let _ = frames;
+    Ok(())
 }

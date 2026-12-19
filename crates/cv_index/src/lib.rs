@@ -3,4 +3,5 @@
 pub mod cache;
 pub mod extract;
 pub mod git;
+pub mod lsp;
 pub mod repo;
