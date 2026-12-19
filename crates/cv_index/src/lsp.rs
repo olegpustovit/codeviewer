@@ -224,11 +224,34 @@ impl Conn {
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("could not start: {e}"))?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
+        // what the program says on its error stream: kept (the first line that reads like an error, else the
+        // first line) to explain a server that exits instead of answering, and drained so it never blocks
+        let complaint = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let complaint = complaint.clone();
+            std::thread::spawn(move || {
+                let mut decided = false;
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let line = line.trim();
+                    if decided || line.is_empty() {
+                        continue;
+                    }
+                    if let Ok(mut kept) = complaint.lock() {
+                        let is_error = line.to_ascii_lowercase().starts_with("error");
+                        if kept.is_empty() || is_error {
+                            kept.clear();
+                            kept.extend(line.chars().take(160));
+                        }
+                        decided = is_error;
+                    }
+                }
+            });
+        }
         let (tx, replies) = channel();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -274,8 +297,18 @@ impl Conn {
             std::process::id()
         );
         send(&mut conn.stdin, &init).map_err(|e| format!("could not write: {e}"))?;
-        conn.wait(1, Duration::from_secs(20))
-            .ok_or("no answer to initialize within 20 s")?;
+        if conn.wait(1, Duration::from_secs(20)).is_none() {
+            // gone without answering (a version manager's stand-in with nothing behind it does this), or silent
+            std::thread::sleep(Duration::from_millis(50));
+            let said = complaint.lock().map(|c| c.clone()).unwrap_or_default();
+            return Err(match conn.child.try_wait() {
+                Ok(Some(status)) if said.is_empty() => {
+                    format!("exited without answering ({status})")
+                }
+                Ok(Some(_)) => format!("exited without answering: {said}"),
+                _ => "no answer to initialize within 20 s".to_string(),
+            });
+        }
         send(
             &mut conn.stdin,
             "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",

@@ -91,6 +91,30 @@ fn region(ui: &mut Ui, app: &Rc<RefCell<App>>, key: &'static str, r: Rect, which
             .flags(Flags::CLIP),
         |ui| {
             let node = ui.node(key, Node::DEFAULT.w(Size::Grow).h(Size::Grow));
+            // what VoiceOver reads: each region is a named panel, the source panel carries the selection
+            match which {
+                Some(Region::Panel(Panel::Source)) => {
+                    ui.set_role(&node, pxui::Role::Panel, pxui::A11yStates::NONE);
+                    ui.a11y_name(&node, &app.borrow().ax_source);
+                }
+                Some(Region::Panel(panel)) => {
+                    ui.set_role(&node, pxui::Role::Panel, pxui::A11yStates::NONE);
+                    ui.a11y_name(
+                        &node,
+                        match panel {
+                            Panel::Tree => "File tree",
+                            Panel::Map => "Repository map",
+                            Panel::Flow => "Call flow",
+                            Panel::Source => "Source",
+                        },
+                    );
+                }
+                Some(Region::Top) => {
+                    ui.set_role(&node, pxui::Role::Panel, pxui::A11yStates::NONE);
+                    ui.a11y_name(&node, "Toolbar");
+                }
+                _ => {}
+            }
             let app = app.clone();
             ui.canvas(&node, move |p, rect| {
                 let mut app = app.borrow_mut();
@@ -107,6 +131,7 @@ fn build(ui: &mut Ui, app: &Rc<RefCell<App>>, w: f32, h: f32) {
     let (rects, panels, resize, again) = {
         let mut a = app.borrow_mut();
         a.layout(w, h);
+        a.name_selection();
         a.hits.clear();
         (a.rects, a.panels, a.cursor_resize, a.animating)
     };
@@ -285,10 +310,21 @@ fn run() -> Result<(), String> {
     app.borrow_mut().persist = !headless || args.keep;
     let mut script = script::Script::new(&args.script, args.shot.clone(), args.bench);
 
+    let mut gestures: Vec<pxui_sdl::gesture::Gesture> = Vec::with_capacity(64);
+    let mut accessibility = if headless {
+        None
+    } else {
+        pxui_host::Accessibility::open(&mut window).ok()
+    };
     loop {
         events.clear();
+        gestures.clear();
         if !platform.pump(&mut window, &mut events).map_err(err)? {
             break;
+        }
+        if !headless {
+            // pinch with its anchor, smart zoom: what the plain events have no shape for
+            window.gestures(&mut gestures);
         }
         // the system appearance, unless one was forced
         if args.dark.is_none()
@@ -311,8 +347,9 @@ fn run() -> Result<(), String> {
                 a.dirty = true;
             }
             a.now = time;
+            a.gestures(&gestures);
             a.events(&events);
-            if !events.is_empty() {
+            if !events.is_empty() || !gestures.is_empty() {
                 a.autosave(false);
             }
             script.step(&mut a, &mut events);
@@ -334,6 +371,10 @@ fn run() -> Result<(), String> {
             .scale(window.scale() as f32)
             .time(time)
             .events(wire);
+        if let Some(ax) = accessibility.as_mut() {
+            // follows VoiceOver: the tree is built only while it runs (or with PXUI_ACCESSIBILITY=1)
+            ax.frame(&mut ui, input.wire.surface);
+        }
         let before = allocations();
         let t0 = Instant::now();
         ui.frame(&input, &mut |ui: &mut Ui| {

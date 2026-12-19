@@ -206,6 +206,7 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
             ca(pal.text, 0.18),
         );
     }
+    crate::draw::scroller(p, app.pal.faint, r, total, app.tree_scroll, true);
 }
 
 /// The route through a change: a summary, then the stops lane by lane.
@@ -450,5 +451,6 @@ fn route(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
     }
     let total = y + app.route_scroll - r.y + 20.0;
     app.route_scroll = app.route_scroll.clamp(0.0, (total - r.h).max(0.0));
+    crate::draw::scroller(p, app.pal.faint, r, total, app.route_scroll, true);
     app.change = Some(change);
 }

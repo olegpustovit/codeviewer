@@ -118,6 +118,7 @@ fn entries(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
     }
     let total = y + app.flow.list_scroll - r.y;
     app.flow.list_scroll = app.flow.list_scroll.clamp(0.0, (total - r.h).max(0.0));
+    crate::draw::scroller(p, app.pal.faint, r, total, app.flow.list_scroll, true);
 }
 
 fn cell_rows(count: usize, expanded: bool) -> usize {
@@ -526,5 +527,10 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
             .1
             .clamp(0.0, (content_h - (area.h - head) + 30.0).max(0.0)),
     );
+    // a chart larger than its panel says so: thumbs along the bottom and the right
+    let chart = rect(area.x, area.y + head, area.w, area.h - head);
+    let scrolled = app.flow.chart_scroll;
+    crate::draw::scroller(p, app.pal.faint, chart, content_w, scrolled.0, false);
+    crate::draw::scroller(p, app.pal.faint, chart, content_h + 30.0, scrolled.1, true);
     entries(app, w, p, list);
 }

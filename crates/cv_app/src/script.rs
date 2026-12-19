@@ -186,6 +186,29 @@ impl Script {
                         app.events(&list);
                     }
                 }
+                "smartzoom" => {
+                    // 'smartzoom:x,y' in window points, or 'smartzoom:@name' at the middle of that file or symbol
+                    let at = match arg.strip_prefix('@') {
+                        Some(name) => find(app, name).and_then(|node| {
+                            let w = app.world.as_ref()?;
+                            let (b, _) = w.view.box_of(&w.index, node)?;
+                            let r = app.map_rect();
+                            Some((
+                                r.x + ((b.x + b.w / 2.0 - app.cam.x) * app.cam.z) as f32,
+                                r.y + ((b.y + b.h / 2.0 - app.cam.y) * app.cam.z) as f32,
+                            ))
+                        }),
+                        None => arg.split_once(',').map(|(x, y)| {
+                            (
+                                x.trim().parse().unwrap_or(0.0),
+                                y.trim().parse().unwrap_or(0.0),
+                            )
+                        }),
+                    };
+                    if let Some(at) = at {
+                        app.smart_zoom(at);
+                    }
+                }
                 "wait" => return,
                 other => eprintln!("codeviewer: unknown script step '{other}'"),
             }
@@ -236,6 +259,7 @@ impl Script {
             }
             if let Some(world) = app.world.as_ref() {
                 println!("symbols {}", world.index.syms.len());
+                println!("zoom {:.4}", app.cam.z);
             }
             println!(
                 "{path} {w}x{h} frame {build_ms:.2} ms, {counted}, opened {:.0} ms, first map frame {:.0} ms",

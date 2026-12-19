@@ -2,7 +2,8 @@
 
 A read-only code browser for reading a repository you did not write. One native window, four panels that follow one
 selection: a file tree, a zoomable map of the whole repository, a call-flow chart and the source. It reads any git
-repository, parses eight languages with tree-sitter, and needs no language server, build or configuration.
+repository, parses eight languages with tree-sitter, and needs no language server, build or configuration. It follows
+the files as they change and returns to the view it was left in.
 
 ![The four panels on the pxui repository](docs/panels-light.png)
 
@@ -24,9 +25,14 @@ make bench DIR=~/src/some-repository  # frame times and allocations per frame
 make install                          # codeviewer and libpxui under ~/.local
 ```
 
-`codeviewer` with no argument opens the current directory. The first open of a repository parses it and writes a cache
+`codeviewer` with no argument opens the current directory when it is a repository, else the last one opened, at the
+window size it was left at. The first open of a repository parses it and writes a cache
 under `~/Library/Caches/codeviewer`; later opens read the cache and re-parse only files whose size or time changed.
-Notes are kept per repository under `~/Library/Application Support/codeviewer`. `CODEVIEWER_DATA` moves both.
+Notes and the saved view (open panels and their widths, selection, flow start, camera, the review and its seen stops)
+are kept per repository under `~/Library/Application Support/codeviewer`. `CODEVIEWER_DATA` moves both.
+
+While the window is open the worker stamps every indexed file, the git index and HEAD about once a second: an edit,
+a checkout or a commit re-reads the repository in the background, and the window keeps its selection and place.
 
 ## What it shows
 
@@ -49,11 +55,17 @@ Every picture in `docs/` exists in light and dark and is drawn by the app itself
 - **Source.** Path, signature, documentation, who calls it and what it calls; the text with the symbol marked. Click a
   line to select the symbol there; cmd+click a name to go to its definition.
 - **Tree.** Folders and files, and the top-level symbols of the current file.
-- **Review.** The working tree, the last commit or the last five commits as a route through the changed symbols, in
-  story order (contracts first, then logic, then tests), with the diff inline in the source and marks on the map.
+- **Review.** A change set as a route through the changed symbols, in story order (contracts first, then logic, then
+  tests), with the diff inline in the source and marks on the map. The change set is the working tree, what is staged,
+  what is not staged, everything since any listed commit, one commit alone, or the branch against another branch;
+  "review…" lists them. Reviews of uncommitted work are read again as the files change.
 - **Comments.** Leave notes on lines, list them, copy them all as text with `path:line`.
 - **Project.** What was indexed and how, per-language parser results, which language servers are on PATH and whether
-  each started and answered. Things that do not exist in this build (MCP, live agents) say so.
+  each started and answered, and the agents working here. Agents come from a local
+  agentpack gateway when one runs on this machine: its live sessions in this
+  directory are listed with their state, and the files their tool calls named get a solid corner mark on the map. Files
+  that changed on disk since the window opened get a hollow mark, whoever changed them. With no gateway, no session
+  or no reported files, the panel says exactly that.
 
 ## Keys
 
@@ -64,8 +76,10 @@ Every picture in `docs/` exists in light and dark and is drawn by the app itself
 | alt+← alt+→, cmd+[ cmd+], mouse back and forward | back and forward through selections |
 | 1 2 3 4 | toggle tree, map, flow, source |
 | 0 | fit the whole map |
-| scroll wheel or pinch; two-finger scroll or drag | zoom the map; pan it |
-| click, cmd+click | select; go to definition |
+| scroll wheel, pinch, or cmd+two-finger scroll; two-finger scroll or drag | zoom the map about the pointer or fingers; pan it |
+| two-finger double tap (smart zoom) | frame what is under the pointer; again to go back |
+| r | step through the uses of the selection |
+| click, cmd+click | select; go to definition (a running language server answers first, else the index; the status line says which) |
 | c | comment mode: click a line to leave a note; Enter saves, Esc cancels |
 | tab, shift+tab | in a review: mark this stop seen and go to the next; go back |
 | esc | close whatever is open, leave the review, clear the selection |
@@ -84,8 +98,8 @@ Three crates, with PXUI as a git submodule:
 - `cv_index` reads the world: `git ls-files`, tree-sitter extraction of symbols, references and imports for Rust, Go,
   C, C++, Python, TypeScript/JavaScript, Java and Swift (other files are shown as plain text), in parallel on scoped
   threads, with a per-repository disk cache keyed by size and modification time; git history and diffs by running
-  `git`; and an optional language-server client (JSON-RPC over stdio) used only for go-to-definition when the index
-  has no answer.
+  `git`; an optional language-server client (JSON-RPC over stdio) asked first for definitions and uses when a server
+  is running; and a client for the local agentpack gateway (HTTP on loopback, read-only).
 - `cv_app` is the window. A worker thread does all reading, parsing, diffing and server traffic and sends results
   over a channel; the window thread never touches a file. The UI is PXUI: window, Metal renderer, text shaping, frame
   scheduling and clipped layout nodes. Each region (top bar, each panel, overlays) is one PXUI canvas whose contents

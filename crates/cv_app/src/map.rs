@@ -746,11 +746,19 @@ fn paint_world(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
         let (x0, y) = (r.x + 12.0, r.y + 10.0);
         // measured as it is drawn; the ground behind it uses the last measure. A narrow map breaks it into two rows.
         let two_rows = r.w < 540.0;
+        // narrower still, the depth chips take a row of their own
+        let three_rows = r.w < 372.0;
         let ground = rect(
             x0 - 6.0,
             y - 4.0,
             app.legend_w.min(r.w - 12.0),
-            if two_rows { 59.0 } else { 31.0 },
+            if three_rows {
+                87.0
+            } else if two_rows {
+                59.0
+            } else {
+                31.0
+            },
         );
         fill(p, ground, ca(pal.bg, 0.92));
         app.hit(ground, Act::Block);
@@ -790,6 +798,11 @@ fn paint_world(app: &mut App, w: &World, p: &mut Paint, r: Rect) {
             x += chip(app, p, x, y, label, dir == d, Act::DepDir(d));
         }
         x += 10.0;
+        if three_rows {
+            widest = widest.max(x - x0);
+            x = x0;
+            y += 28.0;
+        }
         x += text(p, x, y + 4.0, ui(12.0, 400), c(pal.dim), "depth") + 4.0;
         for d in 1..=6u8 {
             x += chip(

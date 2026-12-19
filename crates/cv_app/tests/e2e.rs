@@ -311,3 +311,31 @@ fn window_review_tells_staged_from_unstaged() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn zoom_of(stdout: &str) -> f64 {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("zoom "))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no zoom line in: {stdout}"))
+}
+
+#[test]
+fn window_smart_zoom_frames_what_is_under_the_point_and_goes_back() {
+    let dir = fixture("smart");
+    let once = "panels:map; smartzoom:@web/view.ts";
+    let near = zoom_of(&shot(&dir, "z1.png", "--light", once).1);
+    let twice = format!("{once}; smartzoom:@web/view.ts");
+    let (_, stdout) = shot(&dir, "z2.png", "--light", &twice);
+    let back = zoom_of(&stdout);
+    assert!(
+        near > back * 1.15,
+        "framing a small file zooms in: {back} to {near}"
+    );
+    let whole = zoom_of(&shot(&dir, "z0.png", "--light", "panels:map").1);
+    assert!(
+        (back - whole).abs() < whole * 0.01,
+        "again returns: {whole} then {back}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

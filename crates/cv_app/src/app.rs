@@ -187,6 +187,13 @@ pub struct App {
     pub fly: Option<Fly>,
     pub fitted: bool,
     pub zooming_until: f64,
+    /// Where a smart zoom started and what it framed: the next one on the same view goes back.
+    pub smart_back: Option<(Camera, Camera)>,
+    /// The source panel's accessible name: what is selected, in words. Rewritten when the selection changes.
+    pub ax_source: String,
+    ax_sel: Option<Option<Node>>,
+    /// Set once the window's native gestures deliver pinches, so the plain pinch events are not applied twice.
+    pub native_pinch: bool,
     // tree
     pub tree_open: Vec<bool>,
     pub tree_rows: Vec<TreeRow>,
@@ -313,6 +320,10 @@ impl App {
             fly: None,
             fitted: false,
             zooming_until: 0.0,
+            smart_back: None,
+            ax_source: String::from("Source: nothing selected"),
+            ax_sel: None,
+            native_pinch: false,
             tree_open: Vec::new(),
             tree_rows: Vec::new(),
             tree_dirty: true,
@@ -1058,6 +1069,106 @@ impl App {
             again = true;
         }
         again
+    }
+
+    /// Keeps the accessible name of the source panel in step with the selection.
+    pub fn name_selection(&mut self) {
+        if self.ax_sel == Some(self.sel) {
+            return;
+        }
+        let Some(w) = self.world.clone() else { return };
+        self.ax_sel = Some(self.sel);
+        self.ax_source.clear();
+        use std::fmt::Write;
+        let _ = match self.sel {
+            None => write!(self.ax_source, "Source: nothing selected"),
+            Some(Node::Dir(d)) => write!(
+                self.ax_source,
+                "Source: folder {}",
+                w.index.dirs[d as usize].path
+            ),
+            Some(Node::File(f)) => write!(
+                self.ax_source,
+                "Source: file {}",
+                w.index.files[f as usize].path
+            ),
+            Some(Node::Sym(s)) => {
+                let sym = &w.index.syms[s as usize];
+                write!(
+                    self.ax_source,
+                    "Source: {} in {}, line {}",
+                    sym.name, w.index.files[sym.file as usize].path, sym.a
+                )
+            }
+        };
+    }
+
+    /// The window's native gestures: a pinch zooms about the fingers, the two-finger double tap is a smart zoom.
+    pub fn gestures(&mut self, list: &[pxui_sdl::gesture::Gesture]) {
+        use pxui_sdl::gesture::Gesture;
+        for gesture in list {
+            match *gesture {
+                Gesture::Magnify { at, scale, .. } => {
+                    self.native_pinch = true;
+                    let p = (at.0 as f32, at.1 as f32);
+                    if self.region_at(p) == Region::Panel(Panel::Map) {
+                        self.zoom_about(p, scale);
+                        self.dirty = true;
+                    }
+                }
+                Gesture::SmartMagnify { at } => self.smart_zoom((at.0 as f32, at.1 as f32)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Frames what is under a point of the map; again on the framed view, flies back to where it started.
+    pub fn smart_zoom(&mut self, p: (f32, f32)) {
+        if self.region_at(p) != Region::Panel(Panel::Map) {
+            return;
+        }
+        let Some(w) = self.world.clone() else { return };
+        self.dirty = true;
+        if let Some((back, framed)) = self.smart_back.take() {
+            let still = (self.cam.z / framed.z).ln().abs() < 0.05
+                && (self.cam.x - framed.x).abs() * framed.z < 40.0
+                && (self.cam.y - framed.y).abs() * framed.z < 40.0;
+            if still {
+                self.fly = Some(Fly {
+                    from: self.cam,
+                    to: back,
+                    start: self.now,
+                    duration: 0.3,
+                });
+                return;
+            }
+        }
+        let (wx, wy) = self.to_world(p);
+        // the thing under the point as drawn now, then the file there, then the symbol: the first that
+        // framing would bring closer. With nothing closer to go to, the whole map.
+        let shown = w.view.hit(&w.index, wx, wy, self.cam.z).map(|h| h.0);
+        let deep = w.view.hit(&w.index, wx, wy, 4.0).map(|h| h.0);
+        let file = deep.map(|node| match node {
+            Node::Sym(s) => Node::File(w.index.syms[s as usize].file),
+            other => other,
+        });
+        let to = [shown, file, deep]
+            .into_iter()
+            .flatten()
+            .filter_map(|node| w.view.box_of(&w.index, node))
+            .map(|(bounds, _)| self.frame_box(bounds, 0.86, 1.2))
+            .find(|to| to.z > self.cam.z * 1.15);
+        let Some(to) = to else {
+            self.fit(true);
+            return;
+        };
+        self.smart_back = Some((self.cam, to));
+        self.fly = Some(Fly {
+            from: self.cam,
+            to,
+            start: self.now,
+            duration: 0.3,
+        });
     }
 
     pub fn zoom_about(&mut self, p: (f32, f32), factor: f64) {
@@ -1892,7 +2003,9 @@ impl App {
                     self.scroll(self.pointer, delta.0 as f32, delta.1 as f32, false)
                 }
                 Event::Pinched(scale) => {
-                    if self.region_at(self.pointer) == Region::Panel(Panel::Map) {
+                    if !self.native_pinch
+                        && self.region_at(self.pointer) == Region::Panel(Panel::Map)
+                    {
                         self.zoom_about(self.pointer, *scale);
                     }
                 }

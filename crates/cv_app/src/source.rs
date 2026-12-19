@@ -628,6 +628,7 @@ pub fn paint(app: &mut App, p: &mut Paint, r: Rect) {
         );
     }
     header(app, w, p, r, file);
+    crate::draw::scroller(p, app.pal.faint, body, total, app.src_scroll, true);
 }
 
 fn app_hit(hits: &mut Vec<crate::app::Hit>, r: Rect, act: Act) {

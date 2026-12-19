@@ -32,6 +32,31 @@ pub fn fill(p: &mut Paint, r: Rect, color: Rgba) {
     }
 }
 
+/// An overlay scroller in the system's style: a thin round-ended thumb at the trailing edge, drawn only when the
+/// content is longer than the view. 'offset' is how far the content is scrolled.
+pub fn scroller(p: &mut Paint, ink: Rgb, area: Rect, content: f32, offset: f32, vertical: bool) {
+    let view = if vertical { area.h } else { area.w };
+    if content <= view + 1.0 || view < 40.0 {
+        return;
+    }
+    let track = view - 8.0;
+    let len = (track * view / content).max(24.0);
+    let at = 4.0 + (track - len) * (offset / (content - view)).clamp(0.0, 1.0);
+    let ink = Fill::new(c(ink));
+    const R: f32 = 2.5;
+    if vertical {
+        let (x, y) = (area.x + area.w - 8.0, area.y + at);
+        p.fill(Rect::new(x, y + R, 2.0 * R, len - 2.0 * R), ink);
+        p.circle((x + R, y + R), R, Some(ink), None);
+        p.circle((x + R, y + len - R), R, Some(ink), None);
+    } else {
+        let (x, y) = (area.x + at, area.y + area.h - 8.0);
+        p.fill(Rect::new(x + R, y, len - 2.0 * R, 2.0 * R), ink);
+        p.circle((x + R, y + R), R, Some(ink), None);
+        p.circle((x + len - R, y + R), R, Some(ink), None);
+    }
+}
+
 /// A fill that keeps fractional edges: for map geometry that must move smoothly while zooming.
 pub fn fill_f(p: &mut Paint, r: Rect, color: Rgba) {
     if r.w > 0.0 && r.h > 0.0 {
