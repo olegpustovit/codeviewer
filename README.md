@@ -111,52 +111,50 @@ host and open crates; `make check` refuses anything else.
 
 ## Measured performance
 
-Apple M-series, 8 performance cores, macOS, release build, a 1680×1000 window at 2x. Two repositories: PXUI (535 files
-on the map, 228k lines, 15.6k symbols) and a private Go repository (1,600 tracked files). The machine was busy with
-other work while these were taken (load average 30 to 40), so the start-up figures are upper bounds; the debug build
-on a quieter machine opened the same repositories warm in 180 to 330 ms.
+Apple M-series, macOS, release build, PXUI's own repository (535 files on the map, 228k lines, 15.6k symbols). These
+were taken on 2026-12-19 while the machine was busy with other work (load average 25 to 35), so every time here is
+an upper bound, and none of them was repeated on a quiet machine.
 
-| | PXUI | Go repository |
+| | PXUI |
+|---|---|
+| later opens, from cache: start to first map frame, five runs | 238 to 535 ms |
+| first open, nothing cached | 2.1 s |
+| reading and resolving the index, from cache | scan 85 ms, resolve 186 ms, layout 4 ms, flow 4 ms |
+
+Frames, from `make bench` (build and paint on the window thread; allocations counted by PXUI's counting allocator on
+both sides of the library boundary):
+
+| | build + paint, median / p95 | allocations per frame, median / worst after warm-up |
 |---|---|---|
-| first open, nothing cached: window to first map frame | 0.96 s | 1.0 s |
-| later opens, from cache: window to first map frame | 0.35 to 0.57 s | 0.36 to 0.42 s |
-| of which reading and resolving the index | 0.23 s (list 33, cache 13, parse 4, resolve 131, layout 5, flow 9 ms) | |
-| git history (in the background, after the first frame) | 0.11 s | |
+| nothing changes | 0.05 / 0.05 ms | 0 / 0 |
+| pan across the whole repository | 0.48 / 1.19 ms | 0 / 48 |
+| zoom through every level, first time | 2.00 / 6.16 ms | 388 / 2759 |
+| zoom through every level, again | 0.94 / 3.76 ms | 0 / 1055 |
+| pan over source text | 0.35 / 0.47 ms | 0 / 36 |
+| source text, nothing changes | 0.25 / 0.26 ms | 0 / 0 |
+| change the selection | 1.63 / 4.82 ms | 789 / 1358 |
 
-Frames, from `make bench` on PXUI (build and paint on the window thread; presenting excludes waiting for the display):
+A settled frame allocates nothing, and the end-to-end test fails if one does. That is the only allocation claim that
+holds: panning and zooming are zero at the median but some frames allocate (tiles and text entering the view), and
+every selection change allocates several hundred times. `make bench` reports these numbers and does not yet fail on
+them.
 
-| | build + paint, median / p95 | present, median | allocations per frame |
-|---|---|---|---|
-| nothing changes | 0.05 / 0.10 ms | not drawn | 0 |
-| pan across the whole repository | 0.41 / 0.96 ms | 0.34 ms | 0 (median); one frame in the run made 55 |
-| zoom through every level, first time | 0.69 / 2.17 ms | 0.24 ms | 196 (median): each file's text arrives and glyphs are cached |
-| zoom through every level, again | 0.30 / 4.05 ms | 0.18 ms | 0 |
-| pan over source text | 0.24 / 0.67 ms | 0.30 ms | 0 |
-| change the selection | 2.17 / 4.71 ms | 0.18 ms | 862 (median) per selection |
-
-Warm rendering, panning, zooming and hit-testing allocate nothing, in the app and inside PXUI: allocations are counted
-by PXUI's counting allocator on both sides of the library boundary (`--features counting`), and the end-to-end test
-fails if a settled frame allocates. Changing the selection does allocate (dependency distances, the tree's rows, the
-flow chart, new strings to shape): it happens once per selection, not per frame, and fits in a frame, but it is not
-zero. The worst single frames (up to 31 ms in one zoom run) happened under the load described above and were not
-reproduced as a pattern; they are not explained.
-
-Builds and tests on the same machine: clean debug build 63 s (PXUI 36 s, codeviewer 26 s, of which most is nine
-tree-sitter grammars); clean release build 80 s; after editing a line in the app, 1 to 4 s; `cargo check` 3 s. The
-whole test suite, 80 tests including four that open a window, takes 4 s of test time and 6.5 s by the clock.
+The test suite is 93 tests, nine of which open a window; in a quiet moment it takes 9 s of test time. Each window test
+has 5 s under PXUI's runner and can time out when the machine is loaded.
 
 ## Decisions
 
 - **Canvas-drawn panels.** The map is a custom drawing by nature, and the other panels share its selection, colours
   and hit-testing, so all of them are painted by the app inside PXUI canvases. PXUI's widgets are not used.
-  The cost: no accessibility tree, and text fields are the app's own (jump and notes take typed text, paste, and
-  backspace; there is no caret movement or selection inside them).
+  The cost is listed under "What is not done": hand-made text entry and scrolling, and an accessibility tree that
+  stops at the panels. Building the panels from PXUI's own widgets is the intended direction.
 - **Dependencies.** `tree-sitter` and nine grammar crates are the only third-party code the app chose; they are most
   of the build time and are what makes the index language-agnostic and tolerant of code that does not compile.
   Everything else (JSON for the language-server client, PNG writing, the cache format, fuzzy search, diff parsing,
   syntax colouring) is a few hundred lines each in this repository. Git is used by running `git`.
-- **Language servers are optional and never automatic.** The index answers first. A server is started only from the
-  project panel, or by cmd+click when the index has no answer. The panel reports what actually happened.
+- **Language servers are optional and never automatic.** A server is started only from the project panel. Once one
+  runs it is asked first for definitions and uses, and the index answers when it has none; the status line says
+  which answered.
 - **Same setup as Rays and Splice**: MIT, pinned toolchain, PXUI as a submodule loaded dynamically, `cargo t` through
   PXUI's deadline-enforcing test runner, no hosted CI (validation is `make check`), warnings denied.
 - **Screenshots** show PXUI's own public source. Nothing from a private repository is in this one.
@@ -164,20 +162,28 @@ whole test suite, 80 tests including four that open a window, takes 4 s of test 
 
 ## What is not done
 
-- macOS on Apple Silicon is the only platform built and run. Nothing was tried on Linux or Windows.
-- Real mouse, trackpad and keyboard use was exercised only through synthetic events in scripted runs; nobody has
-  driven it by hand yet. Scroll direction, pinch feel and the input method are the likeliest places to be wrong.
-- The language-server client is tested against clangd only. The other six servers are detected and started the same
-  way but have not been run.
-- MCP and live agents are not implemented; the project panel says so.
-- Panel sizes and which panels are open are not remembered between runs; nor is a review's "seen" list.
-- No file watching: use "read the repository again" in the project panel after the files change.
-- Review covers the working tree, the last commit and the last five commits; an arbitrary range is not offered.
-- No accessibility support (see Decisions).
-- Name resolution is heuristic: on PXUI 49k of 135k name uses were too ambiguous to link and are left out rather than
-  guessed. Method calls resolve by name and imports, not by type.
-- In a narrow map panel the legend's depth chips are cut off; a flow chart wider than its panel scrolls sideways
-  with no scrollbar to show it.
+- macOS on Apple Silicon is the only platform built and run. PXUI itself has Vulkan back ends for Windows and Linux;
+  this app was not built or run there, and its native gestures (pinch anchor, smart zoom) exist only on macOS.
+- Nobody has driven the app by hand through a checklist. Gestures are tested with real `NSEvent` objects decoded
+  in-process; events posted through the window server were refused to the test process (no Accessibility
+  permission). Scroll direction and pinch feel are the likeliest places to be wrong; PXUI's
+  `cargo run -p pxui_sdl --example gestures` prints what a window really receives.
+- The panels are drawn by the app inside PXUI canvases instead of being built from PXUI's widgets. So the jump and
+  note fields take typed text, paste and backspace only (no caret movement or selection), scrolling is the app's own
+  arithmetic with the system's momentum but no rubber band, and VoiceOver gets the panels' names and the selection,
+  not their contents.
+- Allocations: see the table above. Selection changes and some pan and zoom frames allocate, and the benchmark does
+  not gate on it.
+- Agents: sessions come from the gateway's list for this directory. A file is attributed to an agent only when its
+  harness reports locations with its tool calls; in the sessions sampled none did, so in practice the map shows
+  "changed on disk" marks without saying who.
+- Language servers: clangd, gopls, rust-analyzer, pyright, typescript-language-server and sourcekit-lsp were run and
+  answered correctly (`cargo run --release -p cv_index --example lsp_check`). jdtls and pylsp were not installed and
+  were not run.
+- Name resolution is still heuristic. On PXUI 31k of 113k name uses are too ambiguous to link and are left out
+  rather than guessed; member calls resolve through the receiver's declared or constructed type when the index can
+  see it. TypeScript path aliases are not followed.
+- File watching polls modification times about once a second; it does not use the system's file events.
 
 ## Repository
 
